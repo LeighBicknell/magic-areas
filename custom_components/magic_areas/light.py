@@ -22,6 +22,7 @@ from custom_components.magic_areas.base.entities import MagicEntity
 from custom_components.magic_areas.base.magic import MagicArea
 from custom_components.magic_areas.const import (
     AREA_PRIORITY_STATES,
+    DATA_LIGHT_GROUPS,
     DEFAULT_LIGHT_GROUP_ACT_ON,
     EMPTY_STRING,
     EVENT_MAGICAREAS_AREA_STATE_CHANGED,
@@ -32,6 +33,7 @@ from custom_components.magic_areas.const import (
     LIGHT_GROUP_DEFAULT_ICON,
     LIGHT_GROUP_ICONS,
     LIGHT_GROUP_STATES,
+    MODULE_DATA,
     AreaStates,
     LightGroupCategory,
     MagicAreasFeatureInfoLightGroups,
@@ -110,6 +112,26 @@ def classify_group_change(command, old_state, new_state):
     return CHANGE_OWN if new_state.state == command.target else CHANGE_PENDING
 
 
+def light_group_categories(area):
+    """Return the configured light categories of an area and their lights.
+
+    A category is included only if at least one of its lights exists in the area.
+    """
+    light_entities = [e["entity_id"] for e in area.entities.get(LIGHT_DOMAIN, [])]
+    categories = {}
+    for category in LIGHT_GROUP_CATEGORIES:
+        category_lights = [
+            light_entity
+            for light_entity in area.feature_config(
+                MagicAreasFeatures.LIGHT_GROUPS
+            ).get(category, {})
+            if light_entity in light_entities
+        ]
+        if category_lights:
+            categories[category] = category_lights
+    return categories
+
+
 async def async_setup_entry(hass, config_entry, async_add_entities):
     """Set up the area light config entry."""
 
@@ -141,30 +163,25 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
         command_tracker = AreaCommandTracker()
 
         # Create extended light groups
-        for category in LIGHT_GROUP_CATEGORIES:
-            category_lights = [
-                light_entity
-                for light_entity in area.feature_config(
-                    MagicAreasFeatures.LIGHT_GROUPS
-                ).get(category, {})
-                if light_entity in light_entities
-            ]
+        registry = hass.data[MODULE_DATA][config_entry.entry_id].setdefault(
+            DATA_LIGHT_GROUPS, {}
+        )
+        for category, category_lights in light_group_categories(area).items():
+            _LOGGER.debug(
+                "%s: Creating %s group for area with lights: %s",
+                area.name,
+                category,
+                category_lights,
+            )
+            light_group_object = AreaLightGroup(
+                area, category_lights, category, command_tracker=command_tracker
+            )
+            light_groups.append(light_group_object)
+            registry[category] = light_group_object
 
-            if category_lights:
-                _LOGGER.debug(
-                    "%s: Creating %s group for area with lights: %s",
-                    area.name,
-                    category,
-                    category_lights,
-                )
-                light_group_object = AreaLightGroup(
-                    area, category_lights, category, command_tracker=command_tracker
-                )
-                light_groups.append(light_group_object)
-
-                # Infer light group entity id from name
-                light_group_id = f"{LIGHT_DOMAIN}.magic_areas_light_groups_{area.slug}_{category.lower()}"
-                light_group_ids.append(light_group_id)
+            # Infer light group entity id from name
+            light_group_id = f"{LIGHT_DOMAIN}.magic_areas_light_groups_{area.slug}_{category.lower()}"
+            light_group_ids.append(light_group_id)
 
         _LOGGER.debug(
             "%s: Creating Area light group for area with lights: %s",
