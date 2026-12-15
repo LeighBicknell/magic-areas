@@ -1,6 +1,7 @@
 """Platform file for Magic Area's light entities."""
 
 from dataclasses import dataclass
+from datetime import datetime
 import logging
 from time import monotonic
 
@@ -15,7 +16,10 @@ from homeassistant.const import (
     STATE_ON,
 )
 from homeassistant.core import Context, callback
-from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.helpers.dispatcher import (
+    async_dispatcher_connect,
+    async_dispatcher_send,
+)
 from homeassistant.helpers.event import async_track_state_change_event
 
 from custom_components.magic_areas.base.entities import MagicEntity
@@ -34,7 +38,9 @@ from custom_components.magic_areas.const import (
     LIGHT_GROUP_ICONS,
     LIGHT_GROUP_STATES,
     MODULE_DATA,
+    SIGNAL_LIGHT_GROUP_CHANGE,
     AreaStates,
+    ChangeKind,
     LightGroupCategory,
     MagicAreasFeatureInfoLightGroups,
     MagicAreasFeatures,
@@ -51,6 +57,17 @@ CHANGE_IGNORED = "ignored"
 CHANGE_OWN = "own"
 CHANGE_PENDING = "pending"
 CHANGE_MANUAL = "manual"
+
+
+@dataclass(frozen=True)
+class GroupChange:
+    """A classified change on a light group, sent to listeners of that group."""
+
+    kind: ChangeKind
+    old_state: str | None = None
+    new_state: str | None = None
+    context: Context | None = None
+    time: datetime | None = None
 
 
 @dataclass
@@ -595,6 +612,22 @@ class AreaLightGroup(MagicLightGroup):
 
         return switch_entity.state.lower() == STATE_ON
 
+    def _notify(self, kind, old_state=None, new_state=None, context=None):
+        """Tell listeners of this group about a classified change."""
+        if self.hass is None:
+            return
+        async_dispatcher_send(
+            self.hass,
+            SIGNAL_LIGHT_GROUP_CHANGE.format(self.entity_id),
+            GroupChange(
+                kind=kind,
+                old_state=old_state.state if old_state else None,
+                new_state=new_state.state if new_state else None,
+                context=context,
+                time=new_state.last_changed if new_state else None,
+            ),
+        )
+
     def reset_control(self):
         """Reset control status."""
         self.controlling = True
@@ -643,9 +676,9 @@ class AreaLightGroup(MagicLightGroup):
         else:
             now = monotonic()
             command = self._command_tracker.lookup(event.context, now)
-            change = classify_group_change(
-                command, event.data.get("old_state"), event.data.get("new_state")
-            )
+            old_state = event.data.get("old_state")
+            new_state = event.data.get("new_state")
+            change = classify_group_change(command, old_state, new_state)
             self.logger.debug(
                 "%s: group change %s (context=%s)",
                 self.name,
@@ -653,11 +686,13 @@ class AreaLightGroup(MagicLightGroup):
                 event.context.id,
             )
             if change == CHANGE_IGNORED:
+                self._notify(ChangeKind.IGNORED, old_state, new_state, event.context)
                 return False
             if change == CHANGE_OWN:
                 self._command_tracker.settle(command, now)
             elif change == CHANGE_MANUAL:
                 self.handle_group_state_change_secondary()
+                self._notify(ChangeKind.MANUAL, old_state, new_state, event.context)
 
         # Update attribute
         self._attr_extra_state_attributes["controlling"] = self.controlling
