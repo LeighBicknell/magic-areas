@@ -67,7 +67,10 @@ class ChangeRecord:
             origin = ChangeOrigin(value.get("origin"))
         except ValueError:
             return None
-        parsed = dt_util.parse_datetime(value["timestamp"])
+        try:
+            parsed = dt_util.parse_datetime(value["timestamp"])
+        except ValueError:  # well-formed but impossible, e.g. month 13
+            return None
         if parsed is None or parsed.tzinfo is None:
             return None
         return cls(
