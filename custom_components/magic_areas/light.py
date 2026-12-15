@@ -349,7 +349,10 @@ class AreaLightGroup(MagicLightGroup):
 
             if "controlling" in last_state.attributes:
                 controlling = last_state.attributes["controlling"]
-                self.controlling = controlling
+                # Only trust a stored bool, anything else means control
+                self.controlling = (
+                    controlling if isinstance(controlling, bool) else True
+                )
                 self._attr_extra_state_attributes["controlling"] = self.controlling
         else:
             self._attr_is_on = False
@@ -360,6 +363,9 @@ class AreaLightGroup(MagicLightGroup):
         await self._setup_listeners()
 
         await super().async_added_to_hass()
+
+        # Let a Manual switch that was added earlier refresh
+        self._notify(ChangeKind.CONTROL)
 
     async def _setup_listeners(self, _=None) -> None:
         """Set up listeners for area state chagne."""
