@@ -1,4 +1,4 @@
-﻿"""Tests for the light group Manual override switches."""
+"""Tests for the light group Manual override switches."""
 import itertools
 import random
 from collections.abc import AsyncGenerator
@@ -21,7 +21,11 @@ from custom_components.magic_areas.const import (
 )
 from custom_components.magic_areas.const import ChangeKind, ChangeOrigin
 from custom_components.magic_areas.light import GroupChange
-from custom_components.magic_areas.switch.manual import build_record
+from custom_components.magic_areas.switch.manual import (
+    RECORD_STRING_FIELDS,
+    ChangeRecord,
+    build_record,
+)
 from homeassistant.util import dt as dt_util
 from tests.const import DEFAULT_MOCK_AREA
 from tests.helpers import (
@@ -188,3 +192,123 @@ def test_build_record_origin(
     assert parsed.tzinfo is not None
     if when is not None:
         assert parsed == when
+
+
+# Change_Record round trip and rejection
+def _valid_records() -> list:
+    """Return valid records: full grid of states, origins, users and offsets."""
+    stamps = (
+        "2026-12-12T10:30:00+00:00",
+        "2026-07-01T23:59:59.123456-05:00",
+        "2026-01-01T00:00:00+13:00",
+    )
+    return [
+        ChangeRecord(
+            timestamp=stamp,
+            old_state=old,
+            new_state=new,
+            context_id=context_id,
+            origin=origin,
+            user_name=user_name,
+        )
+        for stamp, old, new, context_id, origin, user_name in itertools.product(
+            stamps,
+            STATES[1:],
+            STATES[1:],
+            ("", "01ABCDEF0123456789ABCDEF01"),
+            tuple(ChangeOrigin),
+            (None, "", "Leigh"),
+        )
+    ]
+VALID_RECORDS = _valid_records()
+@pytest.mark.parametrize("record", VALID_RECORDS)
+def test_change_record_round_trip(record: ChangeRecord) -> None:
+    """Feature: magic-areas-manual-override-switches, Property 3.
+    Requirements 9.1, 9.2, 9.8: a valid record survives as_dict and from_dict
+    unchanged, and as_dict holds only strings (restorable attribute data).
+    """
+    data = record.as_dict()
+    assert all(isinstance(value, str) for value in data.values())
+    assert ChangeRecord.from_dict(data) == record
+GOOD = ChangeRecord(
+    timestamp="2026-12-12T10:30:00+00:00",
+    old_state="off",
+    new_state="on",
+    context_id="abc",
+    origin=ChangeOrigin.USER,
+    user_name="Leigh",
+).as_dict()
+def _without(key: str) -> dict:
+    return {k: v for k, v in GOOD.items() if k != key}
+def _with(**changes: Any) -> dict:
+    return {**GOOD, **changes}
+INVALID_VALUES = (
+    [pytest.param(value, id=f"non-dict-{value!r}") for value in
+     (None, "text", 5, 1.5, True, [], [GOOD], ("a",), set())]
+    + [pytest.param({}, id="empty-dict")]
+    # Missing required fields.
+    + [
+        pytest.param(_without(key), id=f"missing-{key}")
+        for key in ("timestamp", "old_state", "new_state", "context_id", "origin")
+    ]
+    # Wrong types for each string field, and for user_name.
+    + [
+        pytest.param(_with(**{key: bad}), id=f"{key}-{bad!r}")
+        for key in ("timestamp", "old_state", "new_state", "context_id", "user_name")
+        for bad in (5, 1.5, True, [], {}, b"x")
+    ]
+    + [
+        pytest.param(_with(**{key: None}), id=f"{key}-None")
+        for key in ("timestamp", "old_state", "new_state", "context_id")
+    ]
+    # Origin that is not a ChangeOrigin value.
+    + [
+        pytest.param(_with(origin=bad), id=f"origin-{bad!r}")
+        for bad in ("robot", "", "USER", None, 1, [], ["user"])
+    ]
+    # Timestamps that do not parse or have no timezone.
+    + [
+        pytest.param(_with(timestamp=bad), id=f"timestamp-{bad!r}")
+        for bad in (
+            "",
+            "not a time",
+            "yesterday",
+            "2026-12-12T10:30:00",
+            "2026-12-12 10:30:00",
+            "2026-12-12",
+            "2026-13-45T10:30:00+00:00",
+        )
+    ]
+)
+@pytest.mark.parametrize("value", INVALID_VALUES)
+def test_change_record_rejection(value: Any) -> None:
+    """Feature: magic-areas-manual-override-switches, Property 3.
+    Requirement 9.9: a restored value that is not a valid record (wrong type,
+    missing field, unknown origin, naive or unparsable timestamp) is
+    discarded, so from_dict returns None.
+    """
+    assert ChangeRecord.from_dict(value) is None
+def _mutated_cases(count: int) -> list:
+    """Seeded random corruptions of a valid record: each must be rejected."""
+    rng = random.Random(20261213)
+    junk = (None, 0, 3.5, [], {}, "", "robot", "2026-12-12T10:30:00")
+    cases = []
+    for _ in range(count):
+        data = dict(rng.choice(VALID_RECORDS).as_dict())
+        key = rng.choice(("timestamp", "old_state", "new_state", "context_id", "origin"))
+        if rng.random() < 0.4:
+            del data[key]
+        else:
+            data[key] = rng.choice(
+                [j for j in junk if not (isinstance(j, str) and key in RECORD_STRING_FIELDS
+                 and key not in ("timestamp", "origin"))]
+            )
+        cases.append(data)
+    return cases
+@pytest.mark.parametrize("value", _mutated_cases(100))
+def test_change_record_rejection_random(value: dict) -> None:
+    """Feature: magic-areas-manual-override-switches, Property 3.
+    Requirement 9.9: seeded random corruption of one field of a valid record
+    is always rejected.
+    """
+    assert ChangeRecord.from_dict(value) is None
