@@ -628,12 +628,28 @@ class AreaLightGroup(MagicLightGroup):
             ),
         )
 
+    def _set_controlling(self, controlling):
+        """Set the controlling flag and write state, rolling back on error."""
+        previous = self.controlling
+        self.controlling = controlling
+        self._attr_extra_state_attributes["controlling"] = controlling
+        try:
+            self.async_write_ha_state()
+        except Exception:
+            self.controlling = previous
+            self._attr_extra_state_attributes["controlling"] = previous
+            raise
+        self._notify(ChangeKind.CONTROL)
+
     def reset_control(self):
         """Reset control status."""
-        self.controlling = True
-        self._attr_extra_state_attributes["controlling"] = self.controlling
-        self.async_write_ha_state()
-        self.logger.debug("{self.name}: Control Reset.")
+        self._set_controlling(True)
+        self.logger.debug("%s: Control Reset.", self.name)
+
+    def take_control(self):
+        """Stop controlling this group (manual override)."""
+        self._set_controlling(False)
+        self.logger.debug("%s: Control taken.", self.name)
 
     def is_child_controllable(self, entity_id):
         """Check if child entity is controllable."""
