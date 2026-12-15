@@ -271,6 +271,22 @@ class MagicAreasFeatureInfoLightGroups(MagicAreasFeatureInfo):
     icons = {SWITCH_DOMAIN: "mdi:lightbulb-auto-outline"}
 
 
+class MagicAreasFeatureInfoLightGroupsManual(MagicAreasFeatureInfo):
+    """Feature information for the light group Manual switches."""
+
+    id = "light_groups"
+    translation_keys = {SWITCH_DOMAIN: None}  # let light category be appended to it
+    icons = {SWITCH_DOMAIN: "mdi:hand-back-right"}
+
+
+class MagicAreasFeatureInfoLightGroupsRecordIgnored(MagicAreasFeatureInfo):
+    """Feature information for the Record ignored changes switch."""
+
+    id = "light_groups"
+    translation_keys = {SWITCH_DOMAIN: "record_ignored_changes"}
+    icons = {SWITCH_DOMAIN: "mdi:text-box-search-outline"}
+
+
 class MagicAreasFeatureInfoClimateControl(MagicAreasFeatureInfo):
     """Feature information for feature: Climate control."""
 
@@ -363,6 +379,26 @@ ALL_SENSOR_DEVICE_CLASSES = [cls.value for cls in SensorDeviceClass]
 # Data Items
 DATA_AREA_OBJECT = "area_object"
 DATA_TRACKED_LISTENERS = "tracked_listeners"
+DATA_LIGHT_GROUPS = "light_groups"
+
+# Dispatcher signal for classified light group changes, formatted with the group entity id
+SIGNAL_LIGHT_GROUP_CHANGE = "magicareas_light_group_change_{}"
+
+
+class ChangeKind(StrEnum):
+    """Kind of light group change sent to listeners."""
+
+    MANUAL = "manual"
+    IGNORED = "ignored"
+    CONTROL = "control"  # flag was reset, taken, or restored
+
+
+class ChangeOrigin(StrEnum):
+    """Origin of a recorded light group change."""
+
+    USER = "user"
+    OTHER = "other"
+    SWITCH = "switch"
 
 # Attributes
 ATTR_STATES = "states"
