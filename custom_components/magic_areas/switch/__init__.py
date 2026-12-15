@@ -14,9 +14,14 @@ from custom_components.magic_areas.const import (
     MagicAreasFeatures,
 )
 from custom_components.magic_areas.helpers.area import get_area_from_config_entry
+from custom_components.magic_areas.light import light_group_categories
 from custom_components.magic_areas.switch.base import SwitchBase
 from custom_components.magic_areas.switch.climate_control import ClimateControlSwitch
 from custom_components.magic_areas.switch.fan_control import FanControlSwitch
+from custom_components.magic_areas.switch.manual import (
+    ManualOverrideSwitch,
+    RecordIgnoredChangesSwitch,
+)
 from custom_components.magic_areas.switch.media_player_control import (
     MediaPlayerControlSwitch,
 )
@@ -53,6 +58,29 @@ async def async_setup_entry(
             _LOGGER.error(
                 "%s: Error loading light control switch: %s", area.name, str(e)
             )
+
+    if area.has_feature(MagicAreasFeatures.LIGHT_GROUPS) and not area.is_meta():
+        manual_switches = []
+        for category in light_group_categories(area):
+            try:
+                manual_switches.append(ManualOverrideSwitch(area, category))
+            except Exception as e:  # pylint: disable=broad-exception-caught
+                _LOGGER.error(
+                    "%s: Error loading manual switch (%s): %s",
+                    area.name,
+                    category,
+                    str(e),
+                )
+        if manual_switches:
+            switch_entities.extend(manual_switches)
+            try:
+                switch_entities.append(RecordIgnoredChangesSwitch(area))
+            except Exception as e:  # pylint: disable=broad-exception-caught
+                _LOGGER.error(
+                    "%s: Error loading record ignored changes switch: %s",
+                    area.name,
+                    str(e),
+                )
 
     if area.has_feature(MagicAreasFeatures.MEDIA_PLAYER_GROUPS) and not area.is_meta():
         try:
