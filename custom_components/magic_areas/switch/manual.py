@@ -5,7 +5,7 @@ from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.components.switch.const import DOMAIN as SWITCH_DOMAIN
-from homeassistant.const import STATE_OFF, STATE_ON
+from homeassistant.const import STATE_OFF, STATE_ON, EntityCategory
 from homeassistant.core import Event, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
@@ -21,8 +21,10 @@ from custom_components.magic_areas.const import (
     ChangeKind,
     ChangeOrigin,
     MagicAreasFeatureInfoLightGroupsManual,
+    MagicAreasFeatureInfoLightGroupsRecordIgnored,
 )
 from custom_components.magic_areas.light import AreaLightGroup, GroupChange
+from custom_components.magic_areas.switch.base import SwitchBase
 
 RECORD_STRING_FIELDS = ("timestamp", "old_state", "new_state", "context_id")
 
@@ -249,3 +251,10 @@ class ManualOverrideSwitch(MagicEntity, SwitchEntity):
             group.reset_control()
         except Exception as err:
             raise HomeAssistantError(f"Control not handed back: {err}") from err
+
+
+class RecordIgnoredChangesSwitch(SwitchBase):
+    """Switch to record changes the light group ignored. Off by default."""
+
+    feature_info = MagicAreasFeatureInfoLightGroupsRecordIgnored()
+    _attr_entity_category = EntityCategory.CONFIG
