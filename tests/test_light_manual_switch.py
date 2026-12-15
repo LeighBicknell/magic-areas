@@ -1,5 +1,8 @@
-"""Tests for the light group Manual override switches."""
+﻿"""Tests for the light group Manual override switches."""
+import itertools
+import random
 from collections.abc import AsyncGenerator
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -16,6 +19,10 @@ from custom_components.magic_areas.const import (
     LIGHT_GROUP_ACT_ON_OCCUPANCY_CHANGE,
     AreaStates,
 )
+from custom_components.magic_areas.const import ChangeKind, ChangeOrigin
+from custom_components.magic_areas.light import GroupChange
+from custom_components.magic_areas.switch.manual import build_record
+from homeassistant.util import dt as dt_util
 from tests.const import DEFAULT_MOCK_AREA
 from tests.helpers import (
     get_basic_config_entry_data,
@@ -108,3 +115,76 @@ async def test_group_state_event_carries_member_context(
     assert event.context.user_id == context.user_id
     assert event.data["new_state"].context.id == context.id
     assert event.data["new_state"].context.user_id == context.user_id
+
+
+# Pure function tests
+
+USER_ID = "0123456789abcdef0123456789abcdef"
+STATES = (None, "on", "off", "unavailable", "unknown")
+TIMES = (
+    None,
+    datetime(2026, 12, 12, 10, 30, tzinfo=UTC),
+    datetime(2026, 7, 1, 23, 59, 59, 123456, tzinfo=timezone(timedelta(hours=-5))),
+)
+USER_IDS = (None, "", USER_ID)
+USER_NAMES = (None, "Leigh")
+KINDS = (ChangeKind.MANUAL, ChangeKind.IGNORED)
+
+
+def _random_cases(count: int) -> list[tuple]:
+    """Return seeded random cases: (kind, old, new, user_id, user_name, time, ctx)."""
+    rng = random.Random(20261212)
+    return [
+        (
+            rng.choice(KINDS),
+            rng.choice(STATES),
+            rng.choice(STATES),
+            rng.choice(USER_IDS),
+            rng.choice(USER_NAMES),
+            rng.choice(TIMES),
+            rng.random() < 0.9,
+        )
+        for _ in range(count)
+    ]
+
+
+# Full grid (2*5*5*3*2*3 = 900 cases) with context, plus seeded random cases.
+BUILD_RECORD_CASES = [
+    (*case, True)
+    for case in itertools.product(KINDS, STATES, STATES, USER_IDS, USER_NAMES, TIMES)
+] + _random_cases(100)
+
+
+@pytest.mark.parametrize(
+    ("kind", "old", "new", "user_id", "user_name", "when", "has_context"),
+    BUILD_RECORD_CASES,
+)
+def test_build_record_origin(
+    kind, old, new, user_id, user_name, when, has_context
+) -> None:
+    """Feature: magic-areas-manual-override-switches, Property 2.
+
+    Requirements 5.2, 5.3, 5.4, 5.5, 6.4, 6.9: origin is user exactly when the
+    context has a user id, user_name is present only then (and only when
+    resolved), and the other fields come from the change.
+    """
+    context = Context(user_id=user_id or None) if has_context else None
+    change = GroupChange(
+        kind=kind, old_state=old, new_state=new, context=context, time=when
+    )
+
+    record = build_record(change, user_name)
+
+    has_user = bool(has_context and user_id)
+    assert record.origin == (ChangeOrigin.USER if has_user else ChangeOrigin.OTHER)
+    assert record.user_name == (user_name if has_user else None)
+    assert ("user_name" in record.as_dict()) == (has_user and user_name is not None)
+    assert record.old_state == (old or "unknown")
+    assert record.new_state == (new or "unknown")
+    assert record.context_id == (context.id if context else "")
+
+    parsed = dt_util.parse_datetime(record.timestamp)
+    assert parsed is not None
+    assert parsed.tzinfo is not None
+    if when is not None:
+        assert parsed == when
