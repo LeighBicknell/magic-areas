@@ -687,9 +687,32 @@ class AreaLightGroup(MagicLightGroup):
         self.controlling = False
         self.logger.debug("%s: Group controlled by something else.", self.name)
 
+    def _is_own_flag_write(self, event):
+        """Return True if the event is only this group's controlling flag write.
+
+        reset_control and take_control write state, which comes back here. It
+        is not a light change, so it is neither recorded nor acted on.
+        """
+        old_state = event.data.get("old_state")
+        new_state = event.data.get("new_state")
+        if old_state is None or new_state is None:
+            return False
+        if old_state.state != new_state.state:
+            return False
+        old_attributes = dict(old_state.attributes)
+        new_attributes = dict(new_state.attributes)
+        if old_attributes.pop("controlling", None) == new_attributes.pop(
+            "controlling", None
+        ):
+            return False
+        return old_attributes == new_attributes
+
     @callback
     def group_state_changed(self, event):
         """Handle group state change events."""
+        if self.category != LightGroupCategory.ALL and self._is_own_flag_write(event):
+            return False
+
         # If area is not occupied, ignore
         if not self.area.is_occupied():
             self.reset_control()
