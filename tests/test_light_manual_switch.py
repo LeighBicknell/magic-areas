@@ -3,12 +3,38 @@ import itertools
 import random
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta, timezone
+from dataclasses import dataclass, field
 from typing import Any
+from unittest.mock import patch
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
 from homeassistant.components.light.const import DOMAIN as LIGHT_DOMAIN
-from homeassistant.const import EVENT_STATE_CHANGED, STATE_OFF, STATE_ON
-from homeassistant.core import Context, Event, HomeAssistant
+from homeassistant.components.switch.const import DOMAIN as SWITCH_DOMAIN
+from homeassistant.const import (
+    ATTR_ENTITY_ID,
+    EVENT_CALL_SERVICE,
+    EVENT_STATE_CHANGED,
+    SERVICE_TURN_OFF,
+    SERVICE_TURN_ON,
+    STATE_OFF,
+    STATE_ON,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+)
+from homeassistant.core import Context, Event, HomeAssistant, State
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_platform
+from homeassistant.helpers import entity_registry as er
+from custom_components.magic_areas.helpers.area import get_area_from_config_entry
+from custom_components.magic_areas.switch.manual import ManualOverrideSwitch
+from custom_components.magic_areas.const import (
+    CONF_FEATURE_MANUAL_OVERRIDE,
+    DATA_LIGHT_GROUPS,
+    MODULE_DATA,
+)
 from custom_components.magic_areas.const import (
     CONF_ENABLED_FEATURES,
     CONF_FEATURE_LIGHT_GROUPS,
@@ -51,6 +77,7 @@ def mock_config_entry_light_groups() -> MockConfigEntry:
                     CONF_OVERHEAD_LIGHTS_ACT_ON: [LIGHT_GROUP_ACT_ON_OCCUPANCY_CHANGE],
                     CONF_OVERHEAD_LIGHTS_STATES: [AreaStates.OCCUPIED],
                 },
+                CONF_FEATURE_MANUAL_OVERRIDE: {},
             }
         }
     )
@@ -312,3 +339,473 @@ def test_change_record_rejection_random(value: dict) -> None:
     is always rejected.
     """
     assert ChangeRecord.from_dict(value) is None
+
+
+# Switch behaviour tests
+
+CATEGORY = "overhead_lights"
+USER_NONE = "none"
+USER_KNOWN = "admin"
+USER_UNKNOWN = "ghost"
+GHOST_USER_ID = "fedcba9876543210fedcba9876543210"
+
+
+@dataclass
+class SwitchEnv:
+    """Handles for the switch behaviour tests."""
+
+    hass: HomeAssistant
+    entry: MockConfigEntry
+    member_id: str
+    light_calls: list[Event] = field(default_factory=list)
+
+    @property
+    def group(self):
+        """Return the overhead light group object."""
+        return self.hass.data[MODULE_DATA][self.entry.entry_id][DATA_LIGHT_GROUPS][
+            CATEGORY
+        ]
+
+    @property
+    def group_id(self) -> str:
+        """Return the light group entity id."""
+        return f"{LIGHT_DOMAIN}.magic_areas_light_groups_{DEFAULT_MOCK_AREA}_{CATEGORY}"
+
+    @property
+    def switch_id(self) -> str:
+        """Return the Manual switch entity id."""
+        return (
+            f"{SWITCH_DOMAIN}.magic_areas_light_groups_"
+            f"{DEFAULT_MOCK_AREA}_{CATEGORY}_manual"
+        )
+
+    @property
+    def record_id(self) -> str:
+        """Return the Record ignored changes switch entity id."""
+        return (
+            f"{SWITCH_DOMAIN}.magic_areas_light_groups_"
+            f"{DEFAULT_MOCK_AREA}_record_ignored_changes"
+        )
+
+    @property
+    def switch_attributes(self) -> dict:
+        """Return the Manual switch attributes."""
+        return dict(self.hass.states.get(self.switch_id).attributes)
+
+    @property
+    def records(self) -> dict:
+        """Return only the two record attributes of the Manual switch."""
+        return {
+            key: value
+            for key, value in self.switch_attributes.items()
+            if key in ("last_manual_change", "last_ignored_change")
+        }
+
+    async def call(self, entity_id: str, service: str, context: Context | None = None):
+        """Call a switch service and wait for the system to settle."""
+        await self.hass.services.async_call(
+            SWITCH_DOMAIN,
+            service,
+            {ATTR_ENTITY_ID: entity_id},
+            blocking=True,
+            context=context,
+        )
+        await self.hass.async_block_till_done()
+
+    async def set_flag(self, controlling: bool) -> None:
+        """Set the group flag through the group's own API."""
+        if controlling and not self.group.controlling:
+            self.group.reset_control()
+        elif not controlling and self.group.controlling:
+            self.group.take_control()
+        await self.hass.async_block_till_done()
+
+    async def notify(
+        self, kind: ChangeKind, old: str = "off", new: str = "on", user_id=None
+    ) -> Context:
+        """Send a classified notice from the group, as the group would."""
+        context = Context(user_id=user_id)
+        self.group._notify(
+            kind, State(self.group_id, old), State(self.group_id, new), context
+        )
+        await self.hass.async_block_till_done()
+        return context
+
+    def switch_state(self) -> str:
+        """Return the Manual switch state."""
+        return self.hass.states.get(self.switch_id).state
+
+
+@pytest.fixture(name="env")
+async def switch_env(
+    hass: HomeAssistant,
+    light_groups_config_entry: MockConfigEntry,
+    entities_light_one: list[MockLight],
+    entities_binary_sensor_motion_one: list,
+    _setup_integration_light_groups,
+) -> SwitchEnv:
+    """Return handles for an occupied area with the Manual switches enabled.
+
+    The area is occupied (the user is in the room), because Magic Areas resets
+    the flag on any group state event while the area is clear.
+    """
+    env = SwitchEnv(hass, light_groups_config_entry, entities_light_one[0].entity_id)
+    hass.states.async_set(entities_binary_sensor_motion_one[0].entity_id, STATE_ON)
+    await hass.async_block_till_done()
+    assert env.group.area.is_occupied()
+
+    def _count_light_calls(event: Event) -> None:
+        if event.data["domain"] == LIGHT_DOMAIN:
+            env.light_calls.append(event)
+
+    hass.bus.async_listen(EVENT_CALL_SERVICE, _count_light_calls)
+    await hass.async_block_till_done()
+    return env
+
+
+def _user_id(which: str, admin_id: str) -> str | None:
+    """Map a user case to a user id."""
+    return {USER_NONE: None, USER_KNOWN: admin_id, USER_UNKNOWN: GHOST_USER_ID}[which]
+
+
+FLAG_SEQUENCES = [
+    sequence
+    for length in range(1, 6)
+    for sequence in itertools.product((True, False), repeat=length)
+]
+
+
+@pytest.mark.parametrize("via", ["api", "notice"])
+@pytest.mark.parametrize("sequence", FLAG_SEQUENCES)
+async def test_state_mirrors_flag(
+    env: SwitchEnv, sequence: tuple[bool, ...], via: str
+) -> None:
+    """Feature: magic-areas-manual-override-switches, Property 1.
+
+    Requirements 1.5, 1.6, 1.9, 9.4: the Manual switch is on exactly when the
+    group's controlling flag is False, whether the flag changes through the
+    group's API or is set directly (as on restore) and announced.
+    """
+    assert env.switch_state() == STATE_OFF
+
+    for controlling in sequence:
+        if via == "api":
+            await env.set_flag(controlling)
+        else:
+            env.group.controlling = controlling
+            env.group._attr_extra_state_attributes["controlling"] = controlling
+            env.group._notify(ChangeKind.CONTROL)
+            await env.hass.async_block_till_done()
+
+        assert env.switch_state() == (STATE_OFF if controlling else STATE_ON)
+
+
+async def test_state_without_group(env: SwitchEnv) -> None:
+    """Feature: magic-areas-manual-override-switches, Property 1.
+
+    Requirements 1.9, 9.10: with no light group the switch is off, and it
+    follows the flag again once the group is back.
+    """
+    await env.set_flag(False)
+    assert env.switch_state() == STATE_ON
+
+    group = env.group
+    registry = env.hass.data[MODULE_DATA][env.entry.entry_id][DATA_LIGHT_GROUPS]
+    del registry[CATEGORY]
+    try:
+        group._notify(ChangeKind.CONTROL)
+        await env.hass.async_block_till_done()
+        assert env.switch_state() == STATE_OFF
+    finally:
+        registry[CATEGORY] = group
+
+    group._notify(ChangeKind.CONTROL)
+    await env.hass.async_block_till_done()
+    assert env.switch_state() == STATE_ON
+
+
+@pytest.mark.parametrize("member_state", [STATE_UNAVAILABLE, STATE_UNKNOWN])
+async def test_state_survives_unavailable_group(
+    env: SwitchEnv, member_state: str
+) -> None:
+    """Feature: magic-areas-manual-override-switches, Property 1.
+
+    Requirements 1.10, 9.4: while the group is unavailable or unknown the
+    switch keeps showing the last known flag instead of becoming unavailable.
+    """
+    await env.set_flag(False)
+    assert env.switch_state() == STATE_ON
+
+    env.hass.states.async_set(env.member_id, member_state)
+    await env.hass.async_block_till_done()
+
+    assert env.hass.states.get(env.group_id).state == member_state
+    assert env.group.controlling is False
+    assert env.switch_state() == STATE_ON
+
+
+TURN_ON_CASES = list(
+    itertools.product(
+        ("on", "off", STATE_UNAVAILABLE, STATE_UNKNOWN),
+        (True, False),
+        # A service call with an unknown user id is rejected by Home Assistant
+        # before it reaches the switch, so unresolvable names are covered by
+        # test_build_record_origin.
+        (USER_NONE, USER_KNOWN),
+        ("clear", "occupied"),
+    )
+)
+
+
+@pytest.mark.parametrize(
+    ("member_state", "was_controlling", "user", "occupancy"), TURN_ON_CASES
+)
+async def test_turn_on_takes_control(
+    env: SwitchEnv,
+    entities_binary_sensor_motion_one: list,
+    hass_admin_user,
+    member_state: str,
+    was_controlling: bool,
+    user: str,
+    occupancy: str,
+) -> None:
+    """Feature: magic-areas-manual-override-switches, Property 4.
+
+    Requirements 3.1, 3.3, 3.4, 3.5, 3.6: turning the switch on clears the
+    flag (in a clear or occupied area) and records an origin switch change
+    whose old and new state are the group state, with the caller's user name
+    when it resolves, and calls no light service. When the flag was already
+    False nothing changes.
+    """
+    await env.set_flag(was_controlling)
+    if occupancy == "clear":
+        env.hass.states.async_set(
+            entities_binary_sensor_motion_one[0].entity_id, STATE_OFF
+        )
+        await env.hass.async_block_till_done()
+        async_fire_time_changed(env.hass, dt_util.utcnow() + timedelta(minutes=10))
+        await env.hass.async_block_till_done()
+        assert not env.group.area.is_occupied()
+        if not was_controlling:
+            # The area clear reset the flag, so take control again.
+            await env.set_flag(False)
+    env.hass.states.async_set(env.member_id, member_state)
+    await env.hass.async_block_till_done()
+    group_state = env.hass.states.get(env.group_id).state
+    assert group_state == member_state
+    await env.set_flag(was_controlling)
+    assert env.group.controlling is was_controlling
+    before = env.switch_attributes
+    env.light_calls.clear()
+
+    context = Context(user_id=_user_id(user, hass_admin_user.id))
+    await env.call(env.switch_id, SERVICE_TURN_ON, context)
+
+    assert env.group.controlling is False
+    if group_state in (STATE_ON, STATE_OFF):
+        assert env.hass.states.get(env.group_id).attributes["controlling"] is False
+    assert env.switch_state() == STATE_ON
+    assert not env.light_calls
+
+    if not was_controlling:
+        assert env.switch_attributes == before
+        return
+
+    record = env.records["last_manual_change"]
+    assert record["origin"] == ChangeOrigin.SWITCH
+    assert record["old_state"] == group_state
+    assert record["new_state"] == group_state
+    assert record["context_id"] == context.id
+    assert dt_util.parse_datetime(record["timestamp"]).tzinfo is not None
+    if user == USER_KNOWN:
+        assert record["user_name"] == hass_admin_user.name
+    else:
+        assert "user_name" not in record
+
+
+HAND_BACK_CASES = list(
+    itertools.product(
+        (True, False),
+        ("no_records", "manual_only", "manual_and_ignored"),
+        (USER_NONE, USER_KNOWN),
+        (1, 2),
+    )
+)
+
+
+@pytest.mark.parametrize(
+    ("was_controlling", "records", "user", "repeats"), HAND_BACK_CASES
+)
+async def test_turn_off_hands_back(
+    env: SwitchEnv,
+    hass_admin_user,
+    was_controlling: bool,
+    records: str,
+    user: str,
+    repeats: int,
+) -> None:
+    """Feature: magic-areas-manual-override-switches, Property 5.
+
+    Requirements 2.1, 2.3, 2.4, 2.5: turning the switch off sets the flag,
+    leaves both records as they were, calls no light service, and is not an
+    error when the flag was already set (also when repeated).
+    """
+    if records != "no_records":
+        await env.notify(ChangeKind.MANUAL, user_id=hass_admin_user.id)
+    if records == "manual_and_ignored":
+        await env.call(env.record_id, SERVICE_TURN_ON)
+        await env.notify(ChangeKind.IGNORED, "on", "off")
+    await env.set_flag(was_controlling)
+    before = env.records
+    assert ("last_manual_change" in before) == (records != "no_records")
+    assert ("last_ignored_change" in before) == (records == "manual_and_ignored")
+    env.light_calls.clear()
+
+    for _ in range(repeats):
+        context = Context(user_id=_user_id(user, hass_admin_user.id))
+        await env.call(env.switch_id, SERVICE_TURN_OFF, context)
+
+        assert env.group.controlling is True
+        assert env.hass.states.get(env.group_id).attributes["controlling"] is True
+        assert env.switch_state() == STATE_OFF
+        assert env.records == before
+        assert not env.light_calls
+
+
+def _notice_sequences() -> list[tuple[ChangeKind, ...]]:
+    """Return every notice sequence of length 3 plus seeded random longer ones."""
+    kinds = (ChangeKind.MANUAL, ChangeKind.IGNORED, ChangeKind.CONTROL)
+    rng = random.Random(20261214)
+    return list(itertools.product(kinds, repeat=3)) + [
+        tuple(rng.choice(kinds) for _ in range(rng.randint(4, 8))) for _ in range(40)
+    ]
+
+
+@pytest.mark.parametrize("recording", [True, False])
+@pytest.mark.parametrize("sequence", _notice_sequences())
+async def test_notice_kinds(
+    env: SwitchEnv, sequence: tuple[ChangeKind, ...], recording: bool
+) -> None:
+    """Feature: magic-areas-manual-override-switches, Property 6.
+
+    Requirements 4.3, 4.4, 5.1, 5.6, 5.7, 5.9, 6.4, 6.5, 6.6, 6.7, 6.8: a
+    manual notice always replaces last_manual_change, an ignored notice
+    replaces last_ignored_change only while recording and otherwise writes
+    nothing, a control notice changes neither, and turning recording off
+    removes last_ignored_change.
+    """
+    if recording:
+        await env.call(env.record_id, SERVICE_TURN_ON)
+
+    events: list[Event] = []
+    env.hass.bus.async_listen(
+        EVENT_STATE_CHANGED,
+        lambda event: events.append(event)
+        if event.data["entity_id"] == env.switch_id
+        else None,
+    )
+
+    expected_manual: str | None = None
+    expected_ignored: str | None = None
+    for kind in sequence:
+        events.clear()
+        context = await env.notify(kind, "off", "on")
+        records = env.records
+
+        if kind == ChangeKind.MANUAL:
+            expected_manual = context.id
+        elif kind == ChangeKind.IGNORED and recording:
+            expected_ignored = context.id
+        if kind == ChangeKind.IGNORED and not recording:
+            assert not events, "an ignored notice wrote state while not recording"
+
+        manual = records.get("last_manual_change")
+        ignored = records.get("last_ignored_change")
+        assert (manual["context_id"] if manual else None) == expected_manual
+        assert (ignored["context_id"] if ignored else None) == expected_ignored
+        if manual:
+            assert manual["origin"] == ChangeOrigin.OTHER
+
+    await env.call(env.record_id, SERVICE_TURN_OFF)
+    assert "last_ignored_change" not in env.records
+    assert env.records.get("last_manual_change", {}).get("context_id") == (
+        expected_manual
+    )
+
+
+@pytest.mark.parametrize("service", [SERVICE_TURN_ON, SERVICE_TURN_OFF])
+async def test_turn_on_off_failure_raises(env: SwitchEnv, service: str) -> None:
+    """Feature: magic-areas-manual-override-switches.
+
+    Requirements 2.6, 3.7: when the group cannot write its state, the call
+    raises, the flag and the records stay as they were.
+    """
+    await env.notify(ChangeKind.MANUAL)
+    # Turning on acts only on a set flag, turning off only on a cleared one.
+    await env.set_flag(service == SERVICE_TURN_ON)
+    controlling = env.group.controlling
+    before = env.switch_attributes
+
+    with (
+        patch.object(
+            env.group, "async_write_ha_state", side_effect=RuntimeError("write failed")
+        ),
+        pytest.raises(HomeAssistantError),
+    ):
+        await env.call(env.switch_id, service)
+
+    assert env.group.controlling is controlling
+    assert env.group._attr_extra_state_attributes["controlling"] is controlling
+    assert env.switch_state() == (STATE_OFF if controlling else STATE_ON)
+    assert env.switch_attributes == before
+
+
+@pytest.mark.parametrize("service", [SERVICE_TURN_ON, SERVICE_TURN_OFF])
+async def test_turn_on_off_without_group_raises(env: SwitchEnv, service: str) -> None:
+    """Feature: magic-areas-manual-override-switches.
+
+    Requirements 2.6, 3.7: with no light group the call raises and the
+    records stay as they were.
+    """
+    await env.notify(ChangeKind.MANUAL)
+    before = env.switch_attributes
+    group = env.group
+    registry = env.hass.data[MODULE_DATA][env.entry.entry_id][DATA_LIGHT_GROUPS]
+    del registry[CATEGORY]
+    try:
+        with pytest.raises(HomeAssistantError):
+            await env.call(env.switch_id, service)
+    finally:
+        registry[CATEGORY] = group
+
+    assert env.switch_attributes == before
+
+
+async def test_notice_before_switch_added(env: SwitchEnv) -> None:
+    """Feature: magic-areas-manual-override-switches.
+
+    Requirements 4.5, 8.6: a notice sent while the switch does not exist is
+    harmless, and a switch added later shows the flag the group holds.
+    """
+    registry = er.async_get(env.hass)
+    registry.async_remove(env.switch_id)
+    await env.hass.async_block_till_done()
+    assert env.hass.states.get(env.switch_id) is None
+
+    env.group.take_control()
+    await env.notify(ChangeKind.MANUAL)
+    await env.notify(ChangeKind.IGNORED, "on", "off")
+    assert env.group.controlling is False
+    assert env.hass.states.get(env.switch_id) is None
+
+    area = get_area_from_config_entry(env.hass, env.entry)
+    platform = next(
+        platform
+        for platform in entity_platform.async_get_platforms(env.hass, DOMAIN)
+        if platform.domain == SWITCH_DOMAIN and platform.config_entry is env.entry
+    )
+    await platform.async_add_entities([ManualOverrideSwitch(area, CATEGORY)])
+    await env.hass.async_block_till_done()
+
+    assert env.switch_state() == STATE_ON
+    assert "last_manual_change" not in env.switch_attributes
