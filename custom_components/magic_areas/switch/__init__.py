@@ -59,7 +59,11 @@ async def async_setup_entry(
                 "%s: Error loading light control switch: %s", area.name, str(e)
             )
 
-    if area.has_feature(MagicAreasFeatures.LIGHT_GROUPS) and not area.is_meta():
+    if (
+        area.has_feature(MagicAreasFeatures.LIGHT_GROUPS)
+        and area.has_feature(MagicAreasFeatures.MANUAL_OVERRIDE)
+        and not area.is_meta()
+    ):
         manual_switches = []
         for category in light_group_categories(area):
             try:
