@@ -401,6 +401,7 @@ class ChangeOrigin(StrEnum):
     OTHER = "other"
     SWITCH = "switch"
 
+
 # Attributes
 ATTR_STATES = "states"
 ATTR_AREAS = "areas"

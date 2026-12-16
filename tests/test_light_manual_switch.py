@@ -1,19 +1,22 @@
 """Tests for the light group Manual override switches."""
+
+from collections.abc import AsyncGenerator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta, timezone
 import itertools
 import json
-import random
 from pathlib import Path
-from collections.abc import AsyncGenerator
-from datetime import UTC, datetime, timedelta, timezone
-from dataclasses import dataclass, field
+import random
 from typing import Any
 from unittest.mock import patch
+
 import pytest
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_fire_time_changed,
     mock_restore_cache,
 )
+
 from homeassistant.components.light.const import DOMAIN as LIGHT_DOMAIN
 from homeassistant.components.switch.const import DOMAIN as SWITCH_DOMAIN
 from homeassistant.const import (
@@ -29,21 +32,16 @@ from homeassistant.const import (
 )
 from homeassistant.core import Context, Event, HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import entity_platform
-from homeassistant.helpers import entity_registry as er
-from custom_components.magic_areas.helpers.area import get_area_from_config_entry
-from custom_components.magic_areas.switch.manual import ManualOverrideSwitch
+from homeassistant.helpers import entity_platform, entity_registry as er
+from homeassistant.util import dt as dt_util
+
 from custom_components.magic_areas.const import (
-    CONF_FEATURE_MANUAL_OVERRIDE,
-    DATA_LIGHT_GROUPS,
-    MODULE_DATA,
-)
-from custom_components.magic_areas.const import (
-    CONF_ENABLED_FEATURES,
     CONF_ACCENT_LIGHTS,
     CONF_ACCENT_LIGHTS_ACT_ON,
     CONF_ACCENT_LIGHTS_STATES,
+    CONF_ENABLED_FEATURES,
     CONF_FEATURE_LIGHT_GROUPS,
+    CONF_FEATURE_MANUAL_OVERRIDE,
     CONF_OVERHEAD_LIGHTS,
     CONF_OVERHEAD_LIGHTS_ACT_ON,
     CONF_OVERHEAD_LIGHTS_STATES,
@@ -53,18 +51,23 @@ from custom_components.magic_areas.const import (
     CONF_TASK_LIGHTS,
     CONF_TASK_LIGHTS_ACT_ON,
     CONF_TASK_LIGHTS_STATES,
+    DATA_LIGHT_GROUPS,
     DOMAIN,
     LIGHT_GROUP_ACT_ON_OCCUPANCY_CHANGE,
+    MODULE_DATA,
     AreaStates,
+    ChangeKind,
+    ChangeOrigin,
 )
-from custom_components.magic_areas.const import ChangeKind, ChangeOrigin
+from custom_components.magic_areas.helpers.area import get_area_from_config_entry
 from custom_components.magic_areas.light import AreaLightGroup, GroupChange
 from custom_components.magic_areas.switch.manual import (
     RECORD_STRING_FIELDS,
     ChangeRecord,
+    ManualOverrideSwitch,
     build_record,
 )
-from homeassistant.util import dt as dt_util
+
 from tests.const import DEFAULT_MOCK_AREA
 from tests.helpers import (
     get_basic_config_entry_data,
@@ -259,16 +262,23 @@ def _valid_records() -> list:
             (None, "", "Leigh"),
         )
     ]
+
+
 VALID_RECORDS = _valid_records()
+
+
 @pytest.mark.parametrize("record", VALID_RECORDS)
 def test_change_record_round_trip(record: ChangeRecord) -> None:
     """Feature: magic-areas-manual-override-switches, Property 3.
+
     Requirements 9.1, 9.2, 9.8: a valid record survives as_dict and from_dict
     unchanged, and as_dict holds only strings (restorable attribute data).
     """
     data = record.as_dict()
     assert all(isinstance(value, str) for value in data.values())
     assert ChangeRecord.from_dict(data) == record
+
+
 GOOD = ChangeRecord(
     timestamp="2026-12-12T10:30:00+00:00",
     old_state="off",
@@ -277,13 +287,21 @@ GOOD = ChangeRecord(
     origin=ChangeOrigin.USER,
     user_name="Leigh",
 ).as_dict()
+
+
 def _without(key: str) -> dict:
     return {k: v for k, v in GOOD.items() if k != key}
+
+
 def _with(**changes: Any) -> dict:
     return {**GOOD, **changes}
+
+
 INVALID_VALUES = (
-    [pytest.param(value, id=f"non-dict-{value!r}") for value in
-     (None, "text", 5, 1.5, True, [], [GOOD], ("a",), set())]
+    [
+        pytest.param(value, id=f"non-dict-{value!r}")
+        for value in (None, "text", 5, 1.5, True, [], [GOOD], ("a",), set())
+    ]
     + [pytest.param({}, id="empty-dict")]
     # Missing required fields.
     + [
@@ -319,14 +337,19 @@ INVALID_VALUES = (
         )
     ]
 )
+
+
 @pytest.mark.parametrize("value", INVALID_VALUES)
 def test_change_record_rejection(value: Any) -> None:
     """Feature: magic-areas-manual-override-switches, Property 3.
+
     Requirement 9.9: a restored value that is not a valid record (wrong type,
     missing field, unknown origin, naive or unparsable timestamp) is
     discarded, so from_dict returns None.
     """
     assert ChangeRecord.from_dict(value) is None
+
+
 def _mutated_cases(count: int) -> list:
     """Seeded random corruptions of a valid record: each must be rejected."""
     rng = random.Random(20261213)
@@ -334,19 +357,31 @@ def _mutated_cases(count: int) -> list:
     cases = []
     for _ in range(count):
         data = dict(rng.choice(VALID_RECORDS).as_dict())
-        key = rng.choice(("timestamp", "old_state", "new_state", "context_id", "origin"))
+        key = rng.choice(
+            ("timestamp", "old_state", "new_state", "context_id", "origin")
+        )
         if rng.random() < 0.4:
             del data[key]
         else:
             data[key] = rng.choice(
-                [j for j in junk if not (isinstance(j, str) and key in RECORD_STRING_FIELDS
-                 and key not in ("timestamp", "origin"))]
+                [
+                    j
+                    for j in junk
+                    if not (
+                        isinstance(j, str)
+                        and key in RECORD_STRING_FIELDS
+                        and key not in ("timestamp", "origin")
+                    )
+                ]
             )
         cases.append(data)
     return cases
+
+
 @pytest.mark.parametrize("value", _mutated_cases(100))
 def test_change_record_rejection_random(value: dict) -> None:
     """Feature: magic-areas-manual-override-switches, Property 3.
+
     Requirement 9.9: seeded random corruption of one field of a valid record
     is always rejected.
     """
@@ -712,9 +747,9 @@ async def test_notice_kinds(
     events: list[Event] = []
     env.hass.bus.async_listen(
         EVENT_STATE_CHANGED,
-        lambda event: events.append(event)
-        if event.data["entity_id"] == env.switch_id
-        else None,
+        lambda event: (
+            events.append(event) if event.data["entity_id"] == env.switch_id else None
+        ),
     )
 
     expected_manual: str | None = None
@@ -924,9 +959,7 @@ async def test_restored_controlling_is_bool(
     switch agree with the final real bool flag.
     """
     entry = _category_entry((CATEGORY,), manual_override=True)
-    group_id = (
-        f"{LIGHT_DOMAIN}.magic_areas_light_groups_{DEFAULT_MOCK_AREA}_{CATEGORY}"
-    )
+    group_id = f"{LIGHT_DOMAIN}.magic_areas_light_groups_{DEFAULT_MOCK_AREA}_{CATEGORY}"
     attributes = {"controlling": stored} if attributes_present else {}
     if not attributes_present:
         expected = True
@@ -959,6 +992,7 @@ async def test_restored_controlling_is_bool(
 
     await shutdown_integration(hass, [entry])
 
+
 async def test_restored_controlling_without_stored_state(hass: HomeAssistant) -> None:
     """Feature: magic-areas-manual-override-switches, Property 7.
 
@@ -971,9 +1005,7 @@ async def test_restored_controlling_without_stored_state(hass: HomeAssistant) ->
 
     group = hass.data[MODULE_DATA][entry.entry_id][DATA_LIGHT_GROUPS][CATEGORY]
     assert group.controlling is True
-    group_id = (
-        f"{LIGHT_DOMAIN}.magic_areas_light_groups_{DEFAULT_MOCK_AREA}_{CATEGORY}"
-    )
+    group_id = f"{LIGHT_DOMAIN}.magic_areas_light_groups_{DEFAULT_MOCK_AREA}_{CATEGORY}"
     assert hass.states.get(group_id).attributes["controlling"] is True
     switch_id = (
         f"{SWITCH_DOMAIN}.magic_areas_light_groups_"
@@ -1117,7 +1149,9 @@ async def test_manual_change_turns_on_and_clear_turns_off(
     # Magic Areas resets control on an area clear only while Light Control is on
     # (existing behaviour of area_state_changed), so turn it on.
     await _set_light_control(env, LIGHT_CONTROL_ON)
-    old, new = (STATE_OFF, STATE_ON) if direction == "off_to_on" else (STATE_ON, STATE_OFF)
+    old, new = (
+        (STATE_OFF, STATE_ON) if direction == "off_to_on" else (STATE_ON, STATE_OFF)
+    )
     if old == STATE_ON:
         await _member_change(env, STATE_ON)
         await env.call(env.switch_id, SERVICE_TURN_OFF)
@@ -1188,9 +1222,11 @@ async def test_ignored_change_recording_on_and_off(
     switch_events: list[Event] = []
     env.hass.bus.async_listen(
         EVENT_STATE_CHANGED,
-        lambda event: switch_events.append(event)
-        if event.data["entity_id"] == env.switch_id
-        else None,
+        lambda event: (
+            switch_events.append(event)
+            if event.data["entity_id"] == env.switch_id
+            else None
+        ),
     )
     await _member_change(env, STATE_ON)  # a manual change, to have a record
     manual = env.records["last_manual_change"]
@@ -1289,11 +1325,14 @@ async def test_light_control_switch_unchanged(env: SwitchEnv) -> None:
 
 
 @pytest.mark.parametrize("flag", ["controlling", "manual"])
-@pytest.mark.parametrize("sequence", [
-    (LIGHT_CONTROL_ON,),
-    (LIGHT_CONTROL_ON, LIGHT_CONTROL_OFF),
-    (LIGHT_CONTROL_ON, LIGHT_CONTROL_OFF, LIGHT_CONTROL_ON),
-])
+@pytest.mark.parametrize(
+    "sequence",
+    [
+        (LIGHT_CONTROL_ON,),
+        (LIGHT_CONTROL_ON, LIGHT_CONTROL_OFF),
+        (LIGHT_CONTROL_ON, LIGHT_CONTROL_OFF, LIGHT_CONTROL_ON),
+    ],
+)
 async def test_light_control_toggle_keeps_manual_state(
     env: SwitchEnv, flag: str, sequence: tuple[str, ...]
 ) -> None:
@@ -1589,7 +1628,11 @@ async def test_shared_light_two_groups(
         # Each switch has its own record. Only the timestamp, which is taken from
         # each group's own state, may differ.
         first, second = (
-            {k: v for k, v in env.records(c)["last_manual_change"].items() if k != "timestamp"}
+            {
+                k: v
+                for k, v in env.records(c)["last_manual_change"].items()
+                if k != "timestamp"
+            }
             for c in flipped
         )
         assert first == second
@@ -1705,8 +1748,7 @@ async def test_shared_light_other_group_not_added(
 
     assert env.switch_state("overhead_lights") == STATE_ON
     assert (
-        env.records("overhead_lights")["last_manual_change"]["context_id"]
-        == context.id
+        env.records("overhead_lights")["last_manual_change"]["context_id"] == context.id
     )
     assert env.switch_state("sleep_lights") == STATE_OFF
     assert not [r for r in caplog.records if r.levelname in ("ERROR", "CRITICAL")]
@@ -1826,9 +1868,11 @@ async def test_restore_flag_false_and_true(hass: HomeAssistant, stored: bool) ->
     first_states: list[str] = []
     hass.bus.async_listen(
         EVENT_STATE_CHANGED,
-        lambda event: first_states.append(event.data["new_state"].state)
-        if event.data["entity_id"] == RESTORE_SWITCH_ID and event.data["new_state"]
-        else None,
+        lambda event: (
+            first_states.append(event.data["new_state"].state)
+            if event.data["entity_id"] == RESTORE_SWITCH_ID and event.data["new_state"]
+            else None
+        ),
     )
     await init_integration(hass, [entry])
 

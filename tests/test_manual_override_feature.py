@@ -9,8 +9,8 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from homeassistant.components.light.const import DOMAIN as LIGHT_DOMAIN
 from homeassistant.components.switch.const import DOMAIN as SWITCH_DOMAIN
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
 
 from custom_components.magic_areas.const import (
@@ -27,6 +27,7 @@ from custom_components.magic_areas.const import (
     LIGHT_GROUP_ACT_ON_OCCUPANCY_CHANGE,
     AreaStates,
 )
+
 from tests.const import DEFAULT_MOCK_AREA, MockAreaIds
 from tests.helpers import (
     get_basic_config_entry_data,
@@ -91,7 +92,7 @@ async def _set_features(
     assert result["type"] is FlowResultType.FORM
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
-        {feature: enabled for feature, enabled in features.items()},
+        dict(features),
     )
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {"next_step_id": "finish"}
@@ -160,7 +161,9 @@ async def test_toggle_removes_and_restores_same_ids(
     assert not _manual_entries(hass)
 
     await _set_features(
-        hass, entry, {CONF_FEATURE_LIGHT_GROUPS: True, CONF_FEATURE_MANUAL_OVERRIDE: True}
+        hass,
+        entry,
+        {CONF_FEATURE_LIGHT_GROUPS: True, CONF_FEATURE_MANUAL_OVERRIDE: True},
     )
     enabled = _manual_entries(hass)
     assert set(enabled) == EXPECTED_SWITCHES
@@ -175,7 +178,9 @@ async def test_toggle_removes_and_restores_same_ids(
         assert hass.states.get(entity_id) is None
 
     await _set_features(
-        hass, entry, {CONF_FEATURE_LIGHT_GROUPS: True, CONF_FEATURE_MANUAL_OVERRIDE: True}
+        hass,
+        entry,
+        {CONF_FEATURE_LIGHT_GROUPS: True, CONF_FEATURE_MANUAL_OVERRIDE: True},
     )
     assert _manual_entries(hass) == enabled
 
@@ -365,9 +370,7 @@ async def test_no_manual_switches_for_meta_or_disabled(
 
     assert entry.state is ConfigEntryState.LOADED
     assert not _manual_entries(hass)
-    light_control = (
-        f"switch.magic_areas_light_groups_{DEFAULT_MOCK_AREA}_light_control"
-    )
+    light_control = f"switch.magic_areas_light_groups_{DEFAULT_MOCK_AREA}_light_control"
     if case in ("feature_disabled", "no_category"):
         assert hass.states.get(light_control) is not None
 
