@@ -10,6 +10,7 @@ import pytest
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_fire_time_changed,
+    mock_restore_cache,
 )
 from homeassistant.components.light.const import DOMAIN as LIGHT_DOMAIN
 from homeassistant.components.switch.const import DOMAIN as SWITCH_DOMAIN
@@ -37,16 +38,25 @@ from custom_components.magic_areas.const import (
 )
 from custom_components.magic_areas.const import (
     CONF_ENABLED_FEATURES,
+    CONF_ACCENT_LIGHTS,
+    CONF_ACCENT_LIGHTS_ACT_ON,
+    CONF_ACCENT_LIGHTS_STATES,
     CONF_FEATURE_LIGHT_GROUPS,
     CONF_OVERHEAD_LIGHTS,
     CONF_OVERHEAD_LIGHTS_ACT_ON,
     CONF_OVERHEAD_LIGHTS_STATES,
+    CONF_SLEEP_LIGHTS,
+    CONF_SLEEP_LIGHTS_ACT_ON,
+    CONF_SLEEP_LIGHTS_STATES,
+    CONF_TASK_LIGHTS,
+    CONF_TASK_LIGHTS_ACT_ON,
+    CONF_TASK_LIGHTS_STATES,
     DOMAIN,
     LIGHT_GROUP_ACT_ON_OCCUPANCY_CHANGE,
     AreaStates,
 )
 from custom_components.magic_areas.const import ChangeKind, ChangeOrigin
-from custom_components.magic_areas.light import GroupChange
+from custom_components.magic_areas.light import AreaLightGroup, GroupChange
 from custom_components.magic_areas.switch.manual import (
     RECORD_STRING_FIELDS,
     ChangeRecord,
@@ -809,3 +819,229 @@ async def test_notice_before_switch_added(env: SwitchEnv) -> None:
 
     assert env.switch_state() == STATE_ON
     assert "last_manual_change" not in env.switch_attributes
+
+
+# Restore and creation tests
+
+CATEGORY_CONF = {
+    "overhead_lights": (
+        CONF_OVERHEAD_LIGHTS,
+        CONF_OVERHEAD_LIGHTS_ACT_ON,
+        CONF_OVERHEAD_LIGHTS_STATES,
+    ),
+    "sleep_lights": (
+        CONF_SLEEP_LIGHTS,
+        CONF_SLEEP_LIGHTS_ACT_ON,
+        CONF_SLEEP_LIGHTS_STATES,
+    ),
+    "accent_lights": (
+        CONF_ACCENT_LIGHTS,
+        CONF_ACCENT_LIGHTS_ACT_ON,
+        CONF_ACCENT_LIGHTS_STATES,
+    ),
+    "task_lights": (
+        CONF_TASK_LIGHTS,
+        CONF_TASK_LIGHTS_ACT_ON,
+        CONF_TASK_LIGHTS_STATES,
+    ),
+}
+ALL_CATEGORIES = tuple(CATEGORY_CONF)
+
+
+def _category_entry(categories: tuple[str, ...], manual_override: bool):
+    """Return a config entry with one light per given category."""
+    light_groups: dict[str, Any] = {}
+    for category in categories:
+        lights_key, act_on_key, states_key = CATEGORY_CONF[category]
+        light_groups[lights_key] = [
+            f"light.mock_light_{ALL_CATEGORIES.index(category) + 1}"
+        ]
+        light_groups[act_on_key] = [LIGHT_GROUP_ACT_ON_OCCUPANCY_CHANGE]
+        light_groups[states_key] = [AreaStates.OCCUPIED]
+    features: dict[str, Any] = {CONF_FEATURE_LIGHT_GROUPS: light_groups}
+    if manual_override:
+        features[CONF_FEATURE_MANUAL_OVERRIDE] = {}
+    data = get_basic_config_entry_data(DEFAULT_MOCK_AREA)
+    data[CONF_ENABLED_FEATURES] = features
+    return MockConfigEntry(domain=DOMAIN, data=data)
+
+
+async def _add_four_lights(hass: HomeAssistant) -> None:
+    """Create four mock lights in the default area."""
+    await setup_mock_entities(
+        hass,
+        LIGHT_DOMAIN,
+        {
+            DEFAULT_MOCK_AREA: [
+                MockLight(
+                    name=f"mock_light_{index}",
+                    state="off",
+                    unique_id=f"unique_light_{index}",
+                )
+                for index in range(1, 5)
+            ]
+        },
+    )
+
+
+# Values a stored `controlling` attribute could hold. Only a real bool is kept.
+RESTORED_VALUES = [
+    pytest.param(True, True, id="true"),
+    pytest.param(False, False, id="false"),
+    pytest.param("false", True, id="string-false"),
+    pytest.param("False", True, id="string-False"),
+    pytest.param("true", True, id="string-true"),
+    pytest.param("off", True, id="string-off"),
+    pytest.param("", True, id="empty-string"),
+    pytest.param(0, True, id="int-0"),
+    pytest.param(1, True, id="int-1"),
+    pytest.param(0.0, True, id="float-0"),
+    pytest.param(None, True, id="none"),
+    pytest.param([], True, id="empty-list"),
+    pytest.param([False], True, id="list-false"),
+    pytest.param({}, True, id="empty-dict"),
+    pytest.param({"controlling": False}, True, id="dict"),
+]
+
+
+@pytest.mark.parametrize("attributes_present", [True, False])
+@pytest.mark.parametrize(("stored", "expected"), RESTORED_VALUES)
+async def test_restored_controlling_is_bool(
+    hass: HomeAssistant,
+    stored: Any,
+    expected: bool,
+    attributes_present: bool,
+) -> None:
+    """Feature: magic-areas-manual-override-switches, Property 7.
+
+    Requirements 11.1, 11.4, 11.5: a stored boolean `controlling` is restored
+    as is and any other stored value gives True. The flag is read at the first
+    CONTROL notice, which the group sends at the end of its restore. The area
+    is clear, so the group then resets the flag on its first state event
+    (existing behaviour, not under test). The group attribute and the Manual
+    switch agree with the final real bool flag.
+    """
+    entry = _category_entry((CATEGORY,), manual_override=True)
+    group_id = (
+        f"{LIGHT_DOMAIN}.magic_areas_light_groups_{DEFAULT_MOCK_AREA}_{CATEGORY}"
+    )
+    attributes = {"controlling": stored} if attributes_present else {}
+    if not attributes_present:
+        expected = True
+    mock_restore_cache(hass, [State(group_id, STATE_OFF, attributes)])
+    await _add_four_lights(hass)
+
+    restored: list[Any] = []
+    original_notify = AreaLightGroup._notify
+
+    def recording_notify(self, kind, *args, **kwargs):
+        if kind == ChangeKind.CONTROL and not restored:
+            restored.append(self.controlling)
+        return original_notify(self, kind, *args, **kwargs)
+
+    with patch.object(AreaLightGroup, "_notify", recording_notify):
+        await init_integration(hass, [entry])
+
+    assert len(restored) == 1
+    assert type(restored[0]) is bool
+    assert restored[0] is expected
+    group = hass.data[MODULE_DATA][entry.entry_id][DATA_LIGHT_GROUPS][CATEGORY]
+    assert type(group.controlling) is bool
+    group_state = hass.states.get(group_id)
+    assert group_state.attributes["controlling"] is group.controlling
+    switch = hass.states.get(
+        f"{SWITCH_DOMAIN}.magic_areas_light_groups_"
+        f"{DEFAULT_MOCK_AREA}_{CATEGORY}_manual"
+    )
+    assert switch.state == (STATE_OFF if group.controlling else STATE_ON)
+
+    await shutdown_integration(hass, [entry])
+
+async def test_restored_controlling_without_stored_state(hass: HomeAssistant) -> None:
+    """Feature: magic-areas-manual-override-switches, Property 7.
+
+    Requirement 11.5: with no stored state the flag is True and the Manual
+    switch is off.
+    """
+    entry = _category_entry((CATEGORY,), manual_override=True)
+    await _add_four_lights(hass)
+    await init_integration(hass, [entry])
+
+    group = hass.data[MODULE_DATA][entry.entry_id][DATA_LIGHT_GROUPS][CATEGORY]
+    assert group.controlling is True
+    group_id = (
+        f"{LIGHT_DOMAIN}.magic_areas_light_groups_{DEFAULT_MOCK_AREA}_{CATEGORY}"
+    )
+    assert hass.states.get(group_id).attributes["controlling"] is True
+    switch_id = (
+        f"{SWITCH_DOMAIN}.magic_areas_light_groups_"
+        f"{DEFAULT_MOCK_AREA}_{CATEGORY}_manual"
+    )
+    assert hass.states.get(switch_id).state == STATE_OFF
+
+    await shutdown_integration(hass, [entry])
+
+
+def _category_subsets() -> list[tuple[str, ...]]:
+    """Return every subset of the four categories, empty set included."""
+    return [
+        subset
+        for size in range(len(ALL_CATEGORIES) + 1)
+        for subset in itertools.combinations(ALL_CATEGORIES, size)
+    ]
+
+
+@pytest.mark.parametrize("manual_override", [True, False])
+@pytest.mark.parametrize(
+    "categories", _category_subsets(), ids=lambda subset: "+".join(subset) or "none"
+)
+async def test_manual_switch_per_category(
+    hass: HomeAssistant, categories: tuple[str, ...], manual_override: bool
+) -> None:
+    """Feature: magic-areas-manual-override-switches, Property 8.
+
+    Requirements 1.1, 1.2, 1.3, 10.1, 10.2, 10.3, 10.4, 12.3: with the feature
+    on, one Manual switch exists for each configured category and no other,
+    with the entity id and unique id from the naming table, one Record
+    ignored changes switch exists when there is at least one, and every
+    unique id is distinct. With the feature off none exist.
+    """
+    entry = _category_entry(categories, manual_override)
+    await _add_four_lights(hass)
+    await init_integration(hass, [entry])
+
+    registry = er.async_get(hass)
+    prefix = f"{SWITCH_DOMAIN}.magic_areas_light_groups_{DEFAULT_MOCK_AREA}_"
+    found = {
+        entity.entity_id: entity.unique_id
+        for entity in registry.entities.values()
+        if entity.domain == SWITCH_DOMAIN
+        and entity.platform == DOMAIN
+        and entity.entity_id.removeprefix(prefix).endswith(
+            ("_manual", "record_ignored_changes")
+        )
+    }
+
+    expected: dict[str, str] = {}
+    if manual_override and categories:
+        for category in categories:
+            expected[f"{prefix}{category}_manual"] = (
+                f"magic_areas_light_groups_switch_{DEFAULT_MOCK_AREA}_{category}_manual"
+            )
+        expected[f"{prefix}record_ignored_changes"] = (
+            f"magic_areas_light_groups_switch_{DEFAULT_MOCK_AREA}"
+            "_record_ignored_changes"
+        )
+    assert found == expected
+    assert len(set(found.values())) == len(found)
+    for entity_id in expected:
+        assert hass.states.get(entity_id) is not None
+    # The Manual switch of a category has a light group of the same category.
+    for category in categories if manual_override else ():
+        assert hass.states.get(
+            f"{LIGHT_DOMAIN}.magic_areas_light_groups_{DEFAULT_MOCK_AREA}_{category}"
+        )
+    # The Light Control switch is untouched.
+    assert hass.states.get(f"{prefix}light_control") is not None
+
+    await shutdown_integration(hass, [entry])
