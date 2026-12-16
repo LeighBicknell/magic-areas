@@ -168,6 +168,7 @@ from custom_components.magic_areas.helpers.area import (
     basic_area_from_meta,
     basic_area_from_object,
 )
+from custom_components.magic_areas.util import is_state_configured
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -926,12 +927,14 @@ class OptionsFlowHandler(config_entries.OptionsFlow, ConfigBase):
         available_states = BUILTIN_AREA_STATES.copy()
 
         light_group_state_exempt = [AREA_STATE_DARK]
-        for extra_state, extra_state_entity in CONFIGURABLE_AREA_STATE_MAP.items():
+        for extra_state in CONFIGURABLE_AREA_STATE_MAP:
             # Skip AREA_STATE_DARK because lights can't be tied to this state
             if extra_state in light_group_state_exempt:
                 continue
 
-            if self.area_options[CONF_SECONDARY_STATES].get(extra_state_entity, None):
+            if is_state_configured(
+                self.area_options.get(CONF_SECONDARY_STATES, {}), extra_state
+            ):
                 available_states.append(extra_state)
 
         return await self.do_feature_config(
