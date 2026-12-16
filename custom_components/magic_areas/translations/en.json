@@ -32,7 +32,8 @@
           "health": "Create health sensors",
           "presence_hold": "Create presence hold switch",
           "ble_trackers": "Monitor Bluetooth tracker sensors",
-          "wasp_in_a_box": "Create a Wasp in a Box sensor"
+          "wasp_in_a_box": "Create a Wasp in a Box sensor",
+          "manual_override": "Create manual override switches"
         }
       },
       "show_menu": {
@@ -413,6 +414,21 @@
       },
       "fan_control": {
         "name": "Fan Control"
+      },
+      "overhead_lights_manual": {
+        "name": "Overhead Lights Manual"
+      },
+      "sleep_lights_manual": {
+        "name": "Sleep Lights Manual"
+      },
+      "accent_lights_manual": {
+        "name": "Accent Lights Manual"
+      },
+      "task_lights_manual": {
+        "name": "Task Lights Manual"
+      },
+      "record_ignored_changes": {
+        "name": "Record ignored changes"
       }
     }
   },
