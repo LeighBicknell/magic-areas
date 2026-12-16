@@ -630,7 +630,7 @@ class AreaLightGroup(MagicLightGroup):
                 old_state=old_state.state if old_state else None,
                 new_state=new_state.state if new_state else None,
                 context=context,
-                time=new_state.last_changed if new_state else None,
+                time=new_state.last_updated if new_state else None,
             ),
         )
 
