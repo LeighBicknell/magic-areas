@@ -1,6 +1,8 @@
 """Tests for the light group Manual override switches."""
 import itertools
+import json
 import random
+from pathlib import Path
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta, timezone
 from dataclasses import dataclass, field
@@ -1043,5 +1045,342 @@ async def test_manual_switch_per_category(
         )
     # The Light Control switch is untouched.
     assert hass.states.get(f"{prefix}light_control") is not None
+
+    await shutdown_integration(hass, [entry])
+
+
+EN_JSON = (
+    Path(__file__).parent.parent
+    / "custom_components"
+    / "magic_areas"
+    / "translations"
+    / "en.json"
+)
+
+# Integration tests: real member light changes through the real classifier.
+# Occupancy is driven with the real motion sensor, never by patching the area.
+
+LIGHT_CONTROL_ON = "light_control_on"
+LIGHT_CONTROL_OFF = "light_control_off"
+
+
+def _light_control_id() -> str:
+    """Return the Light Control switch entity id."""
+    return f"{SWITCH_DOMAIN}.magic_areas_light_groups_{DEFAULT_MOCK_AREA}_light_control"
+
+
+async def _member_change(
+    env: SwitchEnv, state: str, user_id: str | None = None
+) -> Context:
+    """Change the member light with a context the command tracker does not know."""
+    context = Context(user_id=user_id)
+    env.hass.states.async_set(env.member_id, state, context=context)
+    await env.hass.async_block_till_done()
+    return context
+
+
+async def _clear_area(env: SwitchEnv, motion_id: str) -> None:
+    """Clear the area with the real motion sensor and the clear delay."""
+    env.hass.states.async_set(motion_id, STATE_OFF)
+    await env.hass.async_block_till_done()
+    async_fire_time_changed(env.hass, dt_util.utcnow() + timedelta(minutes=10))
+    await env.hass.async_block_till_done()
+    assert not env.group.area.is_occupied()
+
+
+async def _set_light_control(env: SwitchEnv, state: str) -> None:
+    """Set the Light Control switch through its service."""
+    await env.call(
+        _light_control_id(),
+        SERVICE_TURN_ON if state == LIGHT_CONTROL_ON else SERVICE_TURN_OFF,
+    )
+    assert env.hass.states.get(_light_control_id()).state == (
+        STATE_ON if state == LIGHT_CONTROL_ON else STATE_OFF
+    )
+
+
+@pytest.mark.parametrize("direction", ["off_to_on", "on_to_off"])
+@pytest.mark.parametrize("user", [USER_NONE, USER_KNOWN])
+async def test_manual_change_turns_on_and_clear_turns_off(
+    env: SwitchEnv,
+    entities_binary_sensor_motion_one: list,
+    hass_admin_user,
+    direction: str,
+    user: str,
+) -> None:
+    """Feature: magic-areas-manual-override-switches.
+
+    Requirements 4.1, 4.2, 5.8, 5.2, 5.3, 5.5, 13.6: a real change of the member
+    light that Magic Areas did not command turns the Manual switch on and
+    records it, and clearing the area turns the switch off and keeps the record.
+    """
+    # Magic Areas resets control on an area clear only while Light Control is on
+    # (existing behaviour of area_state_changed), so turn it on.
+    await _set_light_control(env, LIGHT_CONTROL_ON)
+    old, new = (STATE_OFF, STATE_ON) if direction == "off_to_on" else (STATE_ON, STATE_OFF)
+    if old == STATE_ON:
+        await _member_change(env, STATE_ON)
+        await env.call(env.switch_id, SERVICE_TURN_OFF)
+    assert env.switch_state() == STATE_OFF
+
+    user_id = _user_id(user, hass_admin_user.id)
+    context = await _member_change(env, new, user_id)
+
+    assert env.group.controlling is False
+    assert env.switch_state() == STATE_ON
+    record = env.records["last_manual_change"]
+    assert record["old_state"] == old
+    assert record["new_state"] == new
+    assert record["context_id"] == context.id
+    assert record["origin"] == (ChangeOrigin.USER if user_id else ChangeOrigin.OTHER)
+    if user_id:
+        assert record["user_name"] == hass_admin_user.name
+    else:
+        assert "user_name" not in record
+
+    await _clear_area(env, entities_binary_sensor_motion_one[0].entity_id)
+
+    assert env.group.controlling is True
+    assert env.switch_state() == STATE_OFF
+    assert env.records["last_manual_change"] == record
+
+
+async def test_manual_record_replaced_and_survives_clear(
+    env: SwitchEnv, entities_binary_sensor_motion_one: list, hass_admin_user
+) -> None:
+    """Feature: magic-areas-manual-override-switches.
+
+    Requirements 4.3, 5.7, 5.8, 5.9: a second manual change while the switch is
+    on replaces the record and keeps the switch on, and the record survives
+    the area clearing.
+    """
+    await _set_light_control(env, LIGHT_CONTROL_ON)  # the area clear reset needs it
+    first = await _member_change(env, STATE_ON)
+    assert env.records["last_manual_change"]["context_id"] == first.id
+
+    second = await _member_change(env, STATE_OFF, hass_admin_user.id)
+
+    assert env.switch_state() == STATE_ON
+    record = env.records["last_manual_change"]
+    assert record["context_id"] == second.id
+    assert record["old_state"] == STATE_ON
+    assert record["new_state"] == STATE_OFF
+    assert record["origin"] == ChangeOrigin.USER
+
+    await _clear_area(env, entities_binary_sensor_motion_one[0].entity_id)
+
+    assert env.switch_state() == STATE_OFF
+    assert env.records["last_manual_change"] == record
+
+
+@pytest.mark.parametrize("ignored_state", [STATE_UNAVAILABLE, STATE_UNKNOWN])
+async def test_ignored_change_recording_on_and_off(
+    env: SwitchEnv, hass_admin_user, ignored_state: str
+) -> None:
+    """Feature: magic-areas-manual-override-switches.
+
+    Requirements 6.4, 6.5, 6.6, 6.7, 6.8, 6.10, 5.6: with recording off an
+    ignored change writes nothing to the switch (no state_changed event) and
+    adds no attribute. With it on the change is recorded and replaced by the
+    next one. Turning it off removes the record. The flag, the switch state
+    and last_manual_change are never touched by ignored changes.
+    """
+    switch_events: list[Event] = []
+    env.hass.bus.async_listen(
+        EVENT_STATE_CHANGED,
+        lambda event: switch_events.append(event)
+        if event.data["entity_id"] == env.switch_id
+        else None,
+    )
+    await _member_change(env, STATE_ON)  # a manual change, to have a record
+    manual = env.records["last_manual_change"]
+    assert env.group.controlling is False
+    switch_events.clear()
+
+    # Recording off: an unavailable-and-back cycle is two ignored changes.
+    await _member_change(env, ignored_state)
+    await _member_change(env, STATE_OFF)
+    assert switch_events == []
+    assert "last_ignored_change" not in env.switch_attributes
+    assert env.records == {"last_manual_change": manual}
+    assert env.switch_state() == STATE_ON
+
+    # Recording on.
+    await env.call(env.record_id, SERVICE_TURN_ON)
+    first = await _member_change(env, ignored_state, hass_admin_user.id)
+    ignored = env.records["last_ignored_change"]
+    assert ignored["context_id"] == first.id
+    assert ignored["old_state"] == STATE_OFF
+    assert ignored["new_state"] == ignored_state
+    assert ignored["origin"] == ChangeOrigin.USER
+    assert ignored["user_name"] == hass_admin_user.name
+
+    second = await _member_change(env, STATE_OFF)
+    ignored = env.records["last_ignored_change"]
+    assert ignored["context_id"] == second.id
+    assert ignored["old_state"] == ignored_state
+    assert ignored["origin"] == ChangeOrigin.OTHER
+    assert env.records["last_manual_change"] == manual
+    assert env.group.controlling is False
+    assert env.switch_state() == STATE_ON
+
+    # Recording off again removes the record and nothing else.
+    await env.call(env.record_id, SERVICE_TURN_OFF)
+    assert env.records == {"last_manual_change": manual}
+    assert env.switch_state() == STATE_ON
+    assert env.group.controlling is False
+
+
+@pytest.mark.parametrize("light_control", [LIGHT_CONTROL_OFF, LIGHT_CONTROL_ON])
+async def test_manual_switch_with_light_control_off(
+    env: SwitchEnv, light_control: str
+) -> None:
+    """Feature: magic-areas-manual-override-switches.
+
+    Requirements 7.2, 7.3, 7.4, 7.5: the Manual switch detects manual changes
+    and can be turned on and off whether Light Control is off or on, and the
+    switch itself issues no light command.
+    """
+    await _set_light_control(env, light_control)
+    env.light_calls.clear()
+
+    # Detection of a real manual change.
+    context = await _member_change(env, STATE_ON)
+    assert env.switch_state() == STATE_ON
+    assert env.records["last_manual_change"]["context_id"] == context.id
+
+    # Hand back, then take control by hand.
+    await env.call(env.switch_id, SERVICE_TURN_OFF)
+    assert env.group.controlling is True
+    assert env.switch_state() == STATE_OFF
+    await env.call(env.switch_id, SERVICE_TURN_ON)
+    assert env.group.controlling is False
+    assert env.switch_state() == STATE_ON
+    assert env.records["last_manual_change"]["origin"] == ChangeOrigin.SWITCH
+    assert not env.light_calls
+
+
+async def test_light_control_switch_unchanged(env: SwitchEnv) -> None:
+    """Feature: magic-areas-manual-override-switches.
+
+    Requirements 7.1, 10.10: the Light Control switch keeps its entity id,
+    unique id, name, entity category and default state, and the Manual
+    switches share its device.
+    """
+    registry = er.async_get(env.hass)
+    entry = registry.async_get(_light_control_id())
+    assert entry is not None
+    assert entry.unique_id == (
+        f"magic_areas_light_groups_switch_{DEFAULT_MOCK_AREA}_light_control"
+    )
+    assert entry.translation_key == "light_control"
+    assert entry.entity_category == er.EntityCategory.CONFIG
+    assert entry.original_name == "Light Control"
+    assert env.hass.states.get(_light_control_id()).state == STATE_OFF
+
+    # Requirement 10.5: same Area device as the new switches.
+    for entity_id in (env.switch_id, env.record_id):
+        assert registry.async_get(entity_id).device_id == entry.device_id
+    # The group keeps its ids (Requirement 10.10).
+    group_entry = registry.async_get(env.group_id)
+    assert group_entry.unique_id == (
+        f"magic_areas_light_groups_light_{DEFAULT_MOCK_AREA}_{CATEGORY}"
+    )
+
+
+@pytest.mark.parametrize("flag", ["controlling", "manual"])
+@pytest.mark.parametrize("sequence", [
+    (LIGHT_CONTROL_ON,),
+    (LIGHT_CONTROL_ON, LIGHT_CONTROL_OFF),
+    (LIGHT_CONTROL_ON, LIGHT_CONTROL_OFF, LIGHT_CONTROL_ON),
+])
+async def test_light_control_toggle_keeps_manual_state(
+    env: SwitchEnv, flag: str, sequence: tuple[str, ...]
+) -> None:
+    """Feature: magic-areas-manual-override-switches.
+
+    Requirements 7.6, 7.7, 7.8: turning Light Control on or off leaves the
+    Manual switch state, the flag and the records unchanged and issues no
+    light command.
+    """
+    if flag == "manual":
+        await _member_change(env, STATE_ON)
+    assert env.switch_state() == (STATE_ON if flag == "manual" else STATE_OFF)
+    attributes = env.switch_attributes
+    env.light_calls.clear()
+
+    for state in sequence:
+        await _set_light_control(env, state)
+        assert env.group.controlling is (flag == "controlling")
+        assert env.switch_state() == (STATE_ON if flag == "manual" else STATE_OFF)
+        assert env.switch_attributes == attributes
+        assert not env.light_calls
+
+
+async def test_entity_category(env: SwitchEnv) -> None:
+    """Feature: magic-areas-manual-override-switches.
+
+    Requirements 1.8, 6.2: the Manual switch has no entity category and the
+    Record ignored changes switch has category config.
+    """
+    registry = er.async_get(env.hass)
+    assert registry.async_get(env.switch_id).entity_category is None
+    assert registry.async_get(env.record_id).entity_category == er.EntityCategory.CONFIG
+
+
+async def test_record_switch_created_default_off(env: SwitchEnv) -> None:
+    """Feature: magic-areas-manual-override-switches.
+
+    Requirements 6.1, 6.2, 6.3, 10.2: exactly one Record ignored changes switch
+    exists, off by default, with the documented ids and name.
+    """
+    registry = er.async_get(env.hass)
+    entry = registry.async_get(env.record_id)
+    assert entry is not None
+    assert entry.unique_id == (
+        f"magic_areas_light_groups_switch_{DEFAULT_MOCK_AREA}_record_ignored_changes"
+    )
+    assert entry.original_name == "Record ignored changes"
+    assert env.hass.states.get(env.record_id).state == STATE_OFF
+    records = [
+        e
+        for e in registry.entities.values()
+        if e.domain == SWITCH_DOMAIN and e.entity_id.endswith("_record_ignored_changes")
+    ]
+    assert len(records) == 1
+    # Nothing is recorded by default (Requirement 6.6).
+    assert "last_ignored_change" not in env.switch_attributes
+
+
+async def test_translations_present(hass: HomeAssistant) -> None:
+    """Feature: magic-areas-manual-override-switches.
+
+    Requirements 10.6, 10.7: every generated translation key of a Manual or
+    Record switch has a non-empty English name in en.json, and the name shown
+    by the entity is that name.
+    """
+    en = json.loads(EN_JSON.read_text(encoding="utf-8"))["entity"]["switch"]
+    entry = _category_entry(ALL_CATEGORIES, manual_override=True)
+    await _add_four_lights(hass)
+    await init_integration(hass, [entry])
+
+    registry = er.async_get(hass)
+    switches = [
+        e
+        for e in registry.entities.values()
+        if e.domain == SWITCH_DOMAIN
+        and e.entity_id.endswith(("_manual", "_record_ignored_changes"))
+    ]
+    assert len(switches) == len(ALL_CATEGORIES) + 1
+    keys = set()
+    for switch in switches:
+        keys.add(switch.translation_key)
+        assert switch.translation_key in en, switch.translation_key
+        name = en[switch.translation_key]["name"]
+        assert name
+        assert switch.original_name == name
+    assert keys == {f"{category}_manual" for category in ALL_CATEGORIES} | {
+        "record_ignored_changes"
+    }
 
     await shutdown_integration(hass, [entry])
