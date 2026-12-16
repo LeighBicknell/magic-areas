@@ -1,6 +1,7 @@
 """Platform file for Magic Area's light entities."""
 
 from dataclasses import dataclass
+from datetime import datetime
 import logging
 from time import monotonic
 
@@ -15,13 +16,17 @@ from homeassistant.const import (
     STATE_ON,
 )
 from homeassistant.core import Context, callback
-from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.helpers.dispatcher import (
+    async_dispatcher_connect,
+    async_dispatcher_send,
+)
 from homeassistant.helpers.event import async_track_state_change_event
 
 from custom_components.magic_areas.base.entities import MagicEntity
 from custom_components.magic_areas.base.magic import MagicArea
 from custom_components.magic_areas.const import (
     AREA_PRIORITY_STATES,
+    DATA_LIGHT_GROUPS,
     DEFAULT_LIGHT_GROUP_ACT_ON,
     EMPTY_STRING,
     EVENT_MAGICAREAS_AREA_STATE_CHANGED,
@@ -32,7 +37,10 @@ from custom_components.magic_areas.const import (
     LIGHT_GROUP_DEFAULT_ICON,
     LIGHT_GROUP_ICONS,
     LIGHT_GROUP_STATES,
+    MODULE_DATA,
+    SIGNAL_LIGHT_GROUP_CHANGE,
     AreaStates,
+    ChangeKind,
     LightGroupCategory,
     MagicAreasFeatureInfoLightGroups,
     MagicAreasFeatures,
@@ -49,6 +57,17 @@ CHANGE_IGNORED = "ignored"
 CHANGE_OWN = "own"
 CHANGE_PENDING = "pending"
 CHANGE_MANUAL = "manual"
+
+
+@dataclass(frozen=True)
+class GroupChange:
+    """A classified change on a light group, sent to listeners of that group."""
+
+    kind: ChangeKind
+    old_state: str | None = None
+    new_state: str | None = None
+    context: Context | None = None
+    time: datetime | None = None
 
 
 @dataclass
@@ -110,6 +129,26 @@ def classify_group_change(command, old_state, new_state):
     return CHANGE_OWN if new_state.state == command.target else CHANGE_PENDING
 
 
+def light_group_categories(area):
+    """Return the configured light categories of an area and their lights.
+
+    A category is included only if at least one of its lights exists in the area.
+    """
+    light_entities = [e["entity_id"] for e in area.entities.get(LIGHT_DOMAIN, [])]
+    categories = {}
+    for category in LIGHT_GROUP_CATEGORIES:
+        category_lights = [
+            light_entity
+            for light_entity in area.feature_config(
+                MagicAreasFeatures.LIGHT_GROUPS
+            ).get(category, {})
+            if light_entity in light_entities
+        ]
+        if category_lights:
+            categories[category] = category_lights
+    return categories
+
+
 async def async_setup_entry(hass, config_entry, async_add_entities):
     """Set up the area light config entry."""
 
@@ -141,30 +180,25 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
         command_tracker = AreaCommandTracker()
 
         # Create extended light groups
-        for category in LIGHT_GROUP_CATEGORIES:
-            category_lights = [
-                light_entity
-                for light_entity in area.feature_config(
-                    MagicAreasFeatures.LIGHT_GROUPS
-                ).get(category, {})
-                if light_entity in light_entities
-            ]
+        registry = hass.data[MODULE_DATA][config_entry.entry_id].setdefault(
+            DATA_LIGHT_GROUPS, {}
+        )
+        for category, category_lights in light_group_categories(area).items():
+            _LOGGER.debug(
+                "%s: Creating %s group for area with lights: %s",
+                area.name,
+                category,
+                category_lights,
+            )
+            light_group_object = AreaLightGroup(
+                area, category_lights, category, command_tracker=command_tracker
+            )
+            light_groups.append(light_group_object)
+            registry[category] = light_group_object
 
-            if category_lights:
-                _LOGGER.debug(
-                    "%s: Creating %s group for area with lights: %s",
-                    area.name,
-                    category,
-                    category_lights,
-                )
-                light_group_object = AreaLightGroup(
-                    area, category_lights, category, command_tracker=command_tracker
-                )
-                light_groups.append(light_group_object)
-
-                # Infer light group entity id from name
-                light_group_id = f"{LIGHT_DOMAIN}.magic_areas_light_groups_{area.slug}_{category.lower()}"
-                light_group_ids.append(light_group_id)
+            # Infer light group entity id from name
+            light_group_id = f"{LIGHT_DOMAIN}.magic_areas_light_groups_{area.slug}_{category.lower()}"
+            light_group_ids.append(light_group_id)
 
         _LOGGER.debug(
             "%s: Creating Area light group for area with lights: %s",
@@ -315,7 +349,10 @@ class AreaLightGroup(MagicLightGroup):
 
             if "controlling" in last_state.attributes:
                 controlling = last_state.attributes["controlling"]
-                self.controlling = controlling
+                # Only trust a stored bool, anything else means control
+                self.controlling = (
+                    controlling if isinstance(controlling, bool) else True
+                )
                 self._attr_extra_state_attributes["controlling"] = self.controlling
         else:
             self._attr_is_on = False
@@ -326,6 +363,9 @@ class AreaLightGroup(MagicLightGroup):
         await self._setup_listeners()
 
         await super().async_added_to_hass()
+
+        # Let a Manual switch that was added earlier refresh
+        self._notify(ChangeKind.CONTROL)
 
     async def _setup_listeners(self, _=None) -> None:
         """Set up listeners for area state chagne."""
@@ -578,12 +618,44 @@ class AreaLightGroup(MagicLightGroup):
 
         return switch_entity.state.lower() == STATE_ON
 
+    def _notify(self, kind, old_state=None, new_state=None, context=None):
+        """Tell listeners of this group about a classified change."""
+        if self.hass is None:
+            return
+        async_dispatcher_send(
+            self.hass,
+            SIGNAL_LIGHT_GROUP_CHANGE.format(self.entity_id),
+            GroupChange(
+                kind=kind,
+                old_state=old_state.state if old_state else None,
+                new_state=new_state.state if new_state else None,
+                context=context,
+                time=new_state.last_changed if new_state else None,
+            ),
+        )
+
+    def _set_controlling(self, controlling):
+        """Set the controlling flag and write state, rolling back on error."""
+        previous = self.controlling
+        self.controlling = controlling
+        self._attr_extra_state_attributes["controlling"] = controlling
+        try:
+            self.async_write_ha_state()
+        except Exception:
+            self.controlling = previous
+            self._attr_extra_state_attributes["controlling"] = previous
+            raise
+        self._notify(ChangeKind.CONTROL)
+
     def reset_control(self):
         """Reset control status."""
-        self.controlling = True
-        self._attr_extra_state_attributes["controlling"] = self.controlling
-        self.async_write_ha_state()
-        self.logger.debug("{self.name}: Control Reset.")
+        self._set_controlling(True)
+        self.logger.debug("%s: Control Reset.", self.name)
+
+    def take_control(self):
+        """Stop controlling this group (manual override)."""
+        self._set_controlling(False)
+        self.logger.debug("%s: Control taken.", self.name)
 
     def is_child_controllable(self, entity_id):
         """Check if child entity is controllable."""
@@ -615,9 +687,32 @@ class AreaLightGroup(MagicLightGroup):
         self.controlling = False
         self.logger.debug("%s: Group controlled by something else.", self.name)
 
+    def _is_own_flag_write(self, event):
+        """Return True if the event is only this group's controlling flag write.
+
+        reset_control and take_control write state, which comes back here. It
+        is not a light change, so it is neither recorded nor acted on.
+        """
+        old_state = event.data.get("old_state")
+        new_state = event.data.get("new_state")
+        if old_state is None or new_state is None:
+            return False
+        if old_state.state != new_state.state:
+            return False
+        old_attributes = dict(old_state.attributes)
+        new_attributes = dict(new_state.attributes)
+        if old_attributes.pop("controlling", None) == new_attributes.pop(
+            "controlling", None
+        ):
+            return False
+        return old_attributes == new_attributes
+
     @callback
     def group_state_changed(self, event):
         """Handle group state change events."""
+        if self.category != LightGroupCategory.ALL and self._is_own_flag_write(event):
+            return False
+
         # If area is not occupied, ignore
         if not self.area.is_occupied():
             self.reset_control()
@@ -626,9 +721,9 @@ class AreaLightGroup(MagicLightGroup):
         else:
             now = monotonic()
             command = self._command_tracker.lookup(event.context, now)
-            change = classify_group_change(
-                command, event.data.get("old_state"), event.data.get("new_state")
-            )
+            old_state = event.data.get("old_state")
+            new_state = event.data.get("new_state")
+            change = classify_group_change(command, old_state, new_state)
             self.logger.debug(
                 "%s: group change %s (context=%s)",
                 self.name,
@@ -636,11 +731,13 @@ class AreaLightGroup(MagicLightGroup):
                 event.context.id,
             )
             if change == CHANGE_IGNORED:
+                self._notify(ChangeKind.IGNORED, old_state, new_state, event.context)
                 return False
             if change == CHANGE_OWN:
                 self._command_tracker.settle(command, now)
             elif change == CHANGE_MANUAL:
                 self.handle_group_state_change_secondary()
+                self._notify(ChangeKind.MANUAL, old_state, new_state, event.context)
 
         # Update attribute
         self._attr_extra_state_attributes["controlling"] = self.controlling

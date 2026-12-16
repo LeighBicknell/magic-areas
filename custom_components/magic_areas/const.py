@@ -271,6 +271,22 @@ class MagicAreasFeatureInfoLightGroups(MagicAreasFeatureInfo):
     icons = {SWITCH_DOMAIN: "mdi:lightbulb-auto-outline"}
 
 
+class MagicAreasFeatureInfoLightGroupsManual(MagicAreasFeatureInfo):
+    """Feature information for the light group Manual switches."""
+
+    id = "light_groups"
+    translation_keys = {SWITCH_DOMAIN: None}  # let light category be appended to it
+    icons = {SWITCH_DOMAIN: "mdi:hand-back-right"}
+
+
+class MagicAreasFeatureInfoLightGroupsRecordIgnored(MagicAreasFeatureInfo):
+    """Feature information for the Record ignored changes switch."""
+
+    id = "light_groups"
+    translation_keys = {SWITCH_DOMAIN: "record_ignored_changes"}
+    icons = {SWITCH_DOMAIN: "mdi:text-box-search-outline"}
+
+
 class MagicAreasFeatureInfoClimateControl(MagicAreasFeatureInfo):
     """Feature information for feature: Climate control."""
 
@@ -333,6 +349,7 @@ class MagicAreasFeatures(StrEnum):
     FAN_GROUPS = "fan_groups"
     WASP_IN_A_BOX = "wasp_in_a_box"
     BLE_TRACKER = "ble_trackers"
+    MANUAL_OVERRIDE = "manual_override"
 
 
 # Magic Areas Events
@@ -363,6 +380,27 @@ ALL_SENSOR_DEVICE_CLASSES = [cls.value for cls in SensorDeviceClass]
 # Data Items
 DATA_AREA_OBJECT = "area_object"
 DATA_TRACKED_LISTENERS = "tracked_listeners"
+DATA_LIGHT_GROUPS = "light_groups"
+
+# Dispatcher signal for classified light group changes, formatted with the group entity id
+SIGNAL_LIGHT_GROUP_CHANGE = "magicareas_light_group_change_{}"
+
+
+class ChangeKind(StrEnum):
+    """Kind of light group change sent to listeners."""
+
+    MANUAL = "manual"
+    IGNORED = "ignored"
+    CONTROL = "control"  # flag was reset, taken, or restored
+
+
+class ChangeOrigin(StrEnum):
+    """Origin of a recorded light group change."""
+
+    USER = "user"
+    OTHER = "other"
+    SWITCH = "switch"
+
 
 # Attributes
 ATTR_STATES = "states"
@@ -668,6 +706,7 @@ CONF_FEATURE_HEALTH = "health"
 CONF_FEATURE_PRESENCE_HOLD = "presence_hold"
 CONF_FEATURE_BLE_TRACKERS = "ble_trackers"
 CONF_FEATURE_WASP_IN_A_BOX = "wasp_in_a_box"
+CONF_FEATURE_MANUAL_OVERRIDE = "manual_override"
 
 CONF_FEATURE_LIST_META = [
     CONF_FEATURE_MEDIA_PLAYER_GROUPS,
@@ -684,6 +723,7 @@ CONF_FEATURE_LIST = CONF_FEATURE_LIST_META + [
     CONF_FEATURE_BLE_TRACKERS,
     CONF_FEATURE_FAN_GROUPS,
     CONF_FEATURE_WASP_IN_A_BOX,
+    CONF_FEATURE_MANUAL_OVERRIDE,
 ]
 
 CONF_FEATURE_LIST_GLOBAL = CONF_FEATURE_LIST_META
