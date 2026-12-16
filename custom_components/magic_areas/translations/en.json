@@ -432,7 +432,9 @@
       }
     }
   },
+  "issues": {},
   "selector": {
+    "light_rules_choice": {},
     "area_type": {
       "options": {
         "interior": "Interior",
