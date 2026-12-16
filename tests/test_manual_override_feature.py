@@ -8,6 +8,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from homeassistant.components.light.const import DOMAIN as LIGHT_DOMAIN
 from homeassistant.components.switch.const import DOMAIN as SWITCH_DOMAIN
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
@@ -255,3 +256,119 @@ def test_feature_label_in_en_json() -> None:
     translations = json.loads(EN_JSON.read_text(encoding="utf-8"))
     data = translations["options"]["step"]["select_features"]["data"]
     assert data[CONF_FEATURE_MANUAL_OVERRIDE] == "Create manual override switches"
+
+
+def _light_groups(*categories: str) -> dict:
+    """Return the light groups feature options for the given categories."""
+    return {
+        key: value
+        for key, value in LIGHT_GROUPS.items()
+        if any(key.startswith(category) for category in categories)
+    }
+
+
+async def _set_options(
+    hass: HomeAssistant, entry: MockConfigEntry, features: dict
+) -> None:
+    """Replace the enabled features in the entry options and reload the entry."""
+    options = dict(entry.options)
+    options[CONF_ENABLED_FEATURES] = features
+    hass.config_entries.async_update_entry(entry, options=options)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+def _switch_ids(*names: str) -> set[str]:
+    """Return the entity ids of the given manual switch names."""
+    return {f"switch.magic_areas_light_groups_{DEFAULT_MOCK_AREA}_{n}" for n in names}
+
+
+async def test_cleanup_on_category_change(hass: HomeAssistant, _lights) -> None:
+    """Requirements 10.8, 10.9, 12.4, 10.1, 10.4, 13.5: stale entries are removed.
+
+    Removing a category removes that Manual switch only, removing the last
+    category removes the Manual switch and the Record ignored changes switch,
+    and adding a category back recreates its switch with the same ids.
+    """
+    both = {
+        CONF_FEATURE_LIGHT_GROUPS: _light_groups("overhead_lights", "task_lights"),
+        CONF_FEATURE_MANUAL_OVERRIDE: {},
+    }
+    entry = _entry(both)
+    entry = MockConfigEntry(domain=DOMAIN, data=entry.data, options=dict(entry.data))
+    await init_integration(hass, [entry])
+    full = _manual_entries(hass)
+    assert set(full) == EXPECTED_SWITCHES
+
+    await _set_options(
+        hass,
+        entry,
+        {
+            CONF_FEATURE_LIGHT_GROUPS: _light_groups("overhead_lights"),
+            CONF_FEATURE_MANUAL_OVERRIDE: {},
+        },
+    )
+    assert set(_manual_entries(hass)) == _switch_ids(
+        "overhead_lights_manual", "record_ignored_changes"
+    )
+    assert hass.states.get(next(i for i in EXPECTED_SWITCHES if "task" in i)) is None
+
+    await _set_options(
+        hass,
+        entry,
+        {CONF_FEATURE_LIGHT_GROUPS: {}, CONF_FEATURE_MANUAL_OVERRIDE: {}},
+    )
+    assert not _manual_entries(hass)
+    for entity_id in EXPECTED_SWITCHES:
+        assert hass.states.get(entity_id) is None
+
+    await _set_options(hass, entry, both)
+    assert _manual_entries(hass) == full
+
+    await shutdown_integration(hass, [entry])
+
+
+NO_SWITCH_CASES = {
+    "meta_area": (
+        MockAreaIds.INTERIOR,
+        {CONF_FEATURE_LIGHT_GROUPS: LIGHT_GROUPS, CONF_FEATURE_MANUAL_OVERRIDE: {}},
+    ),
+    "light_groups_disabled": (
+        DEFAULT_MOCK_AREA,
+        {CONF_FEATURE_MANUAL_OVERRIDE: {}},
+    ),
+    "feature_disabled": (
+        DEFAULT_MOCK_AREA,
+        {CONF_FEATURE_LIGHT_GROUPS: LIGHT_GROUPS},
+    ),
+    "no_category": (
+        DEFAULT_MOCK_AREA,
+        {CONF_FEATURE_LIGHT_GROUPS: {}, CONF_FEATURE_MANUAL_OVERRIDE: {}},
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(NO_SWITCH_CASES))
+async def test_no_manual_switches_for_meta_or_disabled(
+    hass: HomeAssistant, _lights, case: str
+) -> None:
+    """Requirements 12.1, 12.2, 12.3, 12.5, 12.8: no Manual or Record switches.
+
+    A meta area, an area with light groups disabled, an area without the
+    feature and an area without a category group get no Manual switch and no
+    Record ignored changes switch, and the entry still loads. Where the area
+    is not a meta area the Light Control switch is created as before.
+    """
+    area, features = NO_SWITCH_CASES[case]
+    entry = _entry(features, area=area)
+    await init_integration(hass, [entry], areas=[area])
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert not _manual_entries(hass)
+    light_control = (
+        f"switch.magic_areas_light_groups_{DEFAULT_MOCK_AREA}_light_control"
+    )
+    if case in ("feature_disabled", "no_category"):
+        assert hass.states.get(light_control) is not None
+
+    await shutdown_integration(hass, [entry])

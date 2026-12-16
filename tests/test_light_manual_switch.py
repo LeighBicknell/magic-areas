@@ -1384,3 +1384,563 @@ async def test_translations_present(hass: HomeAssistant) -> None:
     }
 
     await shutdown_integration(hass, [entry])
+
+
+# Shared-light tests: two category groups of one area that contain the same light.
+# Overhead holds lights 1 and 2, Sleep holds lights 1 and 3. Light 1 is shared.
+# A group's on/off state is "any member on", so a change on light 1 flips a
+# group's state only when that group's other member is off.
+
+SHARED_LIGHT = "light.mock_light_1"
+OVERHEAD_OTHER = "light.mock_light_2"
+SLEEP_OTHER = "light.mock_light_3"
+SHARED_CATEGORIES = ("overhead_lights", "sleep_lights")
+
+
+def _shared_entry() -> MockConfigEntry:
+    """Return a config entry with two category groups that share light 1."""
+    data = get_basic_config_entry_data(DEFAULT_MOCK_AREA)
+    data[CONF_ENABLED_FEATURES] = {
+        CONF_FEATURE_LIGHT_GROUPS: {
+            CONF_OVERHEAD_LIGHTS: [SHARED_LIGHT, OVERHEAD_OTHER],
+            CONF_OVERHEAD_LIGHTS_ACT_ON: [LIGHT_GROUP_ACT_ON_OCCUPANCY_CHANGE],
+            CONF_OVERHEAD_LIGHTS_STATES: [AreaStates.OCCUPIED],
+            CONF_SLEEP_LIGHTS: [SHARED_LIGHT, SLEEP_OTHER],
+            CONF_SLEEP_LIGHTS_ACT_ON: [LIGHT_GROUP_ACT_ON_OCCUPANCY_CHANGE],
+            CONF_SLEEP_LIGHTS_STATES: [AreaStates.OCCUPIED],
+        },
+        CONF_FEATURE_MANUAL_OVERRIDE: {},
+    }
+    return MockConfigEntry(domain=DOMAIN, data=data)
+
+
+@dataclass
+class SharedEnv:
+    """Handles for the shared-light tests."""
+
+    hass: HomeAssistant
+    entry: MockConfigEntry
+    light_calls: list[Event] = field(default_factory=list)
+
+    def group(self, category: str):
+        """Return the group object of a category."""
+        return self.hass.data[MODULE_DATA][self.entry.entry_id][DATA_LIGHT_GROUPS][
+            category
+        ]
+
+    def group_id(self, category: str) -> str:
+        """Return the light group entity id of a category."""
+        return f"{LIGHT_DOMAIN}.magic_areas_light_groups_{DEFAULT_MOCK_AREA}_{category}"
+
+    def switch_id(self, category: str) -> str:
+        """Return the Manual switch entity id of a category."""
+        return (
+            f"{SWITCH_DOMAIN}.magic_areas_light_groups_"
+            f"{DEFAULT_MOCK_AREA}_{category}_manual"
+        )
+
+    def switch_state(self, category: str) -> str:
+        """Return the Manual switch state of a category."""
+        return self.hass.states.get(self.switch_id(category)).state
+
+    def records(self, category: str) -> dict:
+        """Return the record attributes of the Manual switch of a category."""
+        attributes = self.hass.states.get(self.switch_id(category)).attributes
+        return {
+            key: value
+            for key, value in attributes.items()
+            if key in ("last_manual_change", "last_ignored_change")
+        }
+
+    def snapshot(self, category: str) -> tuple:
+        """Return the flag, the switch state and the records of a category."""
+        return (
+            self.group(category).controlling,
+            self.switch_state(category),
+            self.records(category),
+        )
+
+    async def call(self, category: str, service: str, context: Context | None = None):
+        """Call a switch service of a category and wait for the system to settle."""
+        await self.hass.services.async_call(
+            SWITCH_DOMAIN,
+            service,
+            {ATTR_ENTITY_ID: self.switch_id(category)},
+            blocking=True,
+            context=context,
+        )
+        await self.hass.async_block_till_done()
+
+    async def member_change(
+        self, entity_id: str, state: str, user_id: str | None = None
+    ) -> Context:
+        """Change a member light with a context the command tracker does not know."""
+        context = Context(user_id=user_id)
+        self.hass.states.async_set(entity_id, state, context=context)
+        await self.hass.async_block_till_done()
+        return context
+
+    async def prepare(self, light_one: str, light_two: str, light_three: str) -> None:
+        """Set the three member states, then hand both groups back to automatic.
+
+        Setting the states is itself a manual change, so the groups are handed
+        back afterwards. The records from that step stay on the switches, so
+        tests compare against a snapshot taken after this call.
+        """
+        for entity_id, state in (
+            (SHARED_LIGHT, light_one),
+            (OVERHEAD_OTHER, light_two),
+            (SLEEP_OTHER, light_three),
+        ):
+            await self.member_change(entity_id, state)
+        for category in SHARED_CATEGORIES:
+            await self.call(category, SERVICE_TURN_OFF)
+            assert self.group(category).controlling is True
+            assert self.switch_state(category) == STATE_OFF
+
+
+@pytest.fixture(name="shared_env")
+async def shared_env_fixture(
+    hass: HomeAssistant,
+    entities_binary_sensor_motion_one: list,
+) -> AsyncGenerator[SharedEnv]:
+    """Return handles for an occupied area with two groups sharing light 1.
+
+    The area is occupied with the real motion sensor, so Magic Areas does not
+    reset the flags on every group state event.
+    """
+    entry = _shared_entry()
+    await _add_four_lights(hass)
+    await init_integration(hass, [entry])
+    hass.states.async_set(entities_binary_sensor_motion_one[0].entity_id, STATE_ON)
+    await hass.async_block_till_done()
+    env = SharedEnv(hass, entry)
+    for category in SHARED_CATEGORIES:
+        assert env.group(category).area.is_occupied()
+
+    def _count_light_calls(event: Event) -> None:
+        if event.data["domain"] == LIGHT_DOMAIN:
+            env.light_calls.append(event)
+
+    hass.bus.async_listen(EVENT_CALL_SERVICE, _count_light_calls)
+    await hass.async_block_till_done()
+    yield env
+    await shutdown_integration(hass, [entry])
+
+
+def _opposite(state: str) -> str:
+    """Return the other of on and off."""
+    return STATE_OFF if state == STATE_ON else STATE_ON
+
+
+@pytest.mark.parametrize("user", [USER_NONE, USER_KNOWN])
+@pytest.mark.parametrize("new", [STATE_ON, STATE_OFF])
+@pytest.mark.parametrize("sleep_other", [STATE_ON, STATE_OFF])
+@pytest.mark.parametrize("overhead_other", [STATE_ON, STATE_OFF])
+async def test_shared_light_two_groups(
+    shared_env: SharedEnv,
+    hass_admin_user,
+    overhead_other: str,
+    sleep_other: str,
+    new: str,
+    user: str,
+) -> None:
+    """Feature: magic-areas-manual-override-switches.
+
+    Requirements 8.1, 8.2, 8.6, 5.3, 5.5: a manual change of the shared light
+    turns on the Manual switch of every group whose own on/off state flips
+    (the group's other member is off), each with its own last_manual_change
+    that has the same context id and origin. A group whose state does not
+    flip (its other member is on) stays unchanged, flag, switch and records.
+    """
+    env = shared_env
+    await env.prepare(_opposite(new), overhead_other, sleep_other)
+    others = {"overhead_lights": overhead_other, "sleep_lights": sleep_other}
+    before = {category: env.snapshot(category) for category in SHARED_CATEGORIES}
+    group_states = {
+        category: env.hass.states.get(env.group_id(category)).state
+        for category in SHARED_CATEGORIES
+    }
+    env.light_calls.clear()
+
+    user_id = _user_id(user, hass_admin_user.id)
+    context = await env.member_change(SHARED_LIGHT, new, user_id)
+
+    flipped = [c for c in SHARED_CATEGORIES if others[c] == STATE_OFF]
+    for category in SHARED_CATEGORIES:
+        if category in flipped:
+            assert env.hass.states.get(env.group_id(category)).state == new
+            assert env.group(category).controlling is False
+            assert env.switch_state(category) == STATE_ON
+            record = env.records(category)["last_manual_change"]
+            assert record["context_id"] == context.id
+            assert record["old_state"] == group_states[category]
+            assert record["new_state"] == new
+            assert record["origin"] == (
+                ChangeOrigin.USER if user_id else ChangeOrigin.OTHER
+            )
+            if user_id:
+                assert record["user_name"] == hass_admin_user.name
+            else:
+                assert "user_name" not in record
+        else:
+            assert env.snapshot(category) == before[category]
+    if len(flipped) == 2:
+        # Each switch has its own record. Only the timestamp, which is taken from
+        # each group's own state, may differ.
+        first, second = (
+            {k: v for k, v in env.records(c)["last_manual_change"].items() if k != "timestamp"}
+            for c in flipped
+        )
+        assert first == second
+    assert not env.light_calls
+
+
+@pytest.mark.parametrize("user", [USER_NONE, USER_KNOWN])
+@pytest.mark.parametrize("new", [STATE_ON, STATE_OFF])
+async def test_shared_light_second_manual_change_replaces_records(
+    shared_env: SharedEnv, hass_admin_user, new: str, user: str
+) -> None:
+    """Feature: magic-areas-manual-override-switches.
+
+    Requirement 8.3: when both groups are already manual, a manual change of
+    the shared light that flips both replaces both records and both switches
+    stay on.
+    """
+    env = shared_env
+    await env.prepare(_opposite(new), STATE_OFF, STATE_OFF)
+    for category in SHARED_CATEGORIES:
+        await env.call(category, SERVICE_TURN_ON)
+        assert env.switch_state(category) == STATE_ON
+    old_records = {c: env.records(c)["last_manual_change"] for c in SHARED_CATEGORIES}
+
+    context = await env.member_change(
+        SHARED_LIGHT, new, _user_id(user, hass_admin_user.id)
+    )
+
+    for category in SHARED_CATEGORIES:
+        assert env.group(category).controlling is False
+        assert env.switch_state(category) == STATE_ON
+        record = env.records(category)["last_manual_change"]
+        assert record != old_records[category]
+        assert record["context_id"] == context.id
+        assert record["origin"] != ChangeOrigin.SWITCH
+
+
+@pytest.mark.parametrize("other_manual", [True, False])
+@pytest.mark.parametrize("action", [SERVICE_TURN_ON, SERVICE_TURN_OFF])
+@pytest.mark.parametrize("target", SHARED_CATEGORIES)
+async def test_shared_light_switch_actions_stay_local(
+    shared_env: SharedEnv, target: str, action: str, other_manual: bool
+) -> None:
+    """Feature: magic-areas-manual-override-switches.
+
+    Requirement 8.4: turning one Manual switch on or off changes only the flag
+    of its own group. The other group's flag, switch state and records stay as
+    they were, although the two groups share a light.
+    """
+    env = shared_env
+    other = next(c for c in SHARED_CATEGORIES if c != target)
+    await env.prepare(STATE_OFF, STATE_OFF, STATE_OFF)
+    if other_manual:
+        await env.call(other, SERVICE_TURN_ON)
+    if action == SERVICE_TURN_OFF:
+        await env.call(target, SERVICE_TURN_ON)
+    other_before = env.snapshot(other)
+    assert other_before[0] is (not other_manual)
+    env.light_calls.clear()
+
+    await env.call(target, action)
+
+    assert env.group(target).controlling is (action == SERVICE_TURN_OFF)
+    assert env.switch_state(target) == (
+        STATE_OFF if action == SERVICE_TURN_OFF else STATE_ON
+    )
+    assert env.snapshot(other) == other_before
+    assert not env.light_calls
+
+
+@pytest.mark.parametrize("command", [STATE_ON, STATE_OFF])
+async def test_shared_light_own_command_leaves_other_group(
+    shared_env: SharedEnv, command: str
+) -> None:
+    """Feature: magic-areas-manual-override-switches.
+
+    Requirement 8.5: a light command that Magic Areas issues for one group
+    changes the shared light, and the other group that contains it stays
+    automatic, with no change to its flag, switch or records.
+    """
+    env = shared_env
+    await env.prepare(_opposite(command), _opposite(command), STATE_OFF)
+    before = {category: env.snapshot(category) for category in SHARED_CATEGORIES}
+    overhead = env.group("overhead_lights")
+
+    sent = overhead._turn_on() if command == STATE_ON else overhead._turn_off()
+    assert sent
+    await env.hass.async_block_till_done()
+
+    assert env.hass.states.get(SHARED_LIGHT).state == command
+    assert env.hass.states.get(env.group_id("sleep_lights")).state == command
+    for category in SHARED_CATEGORIES:
+        assert env.snapshot(category) == before[category]
+
+
+async def test_shared_light_other_group_not_added(
+    shared_env: SharedEnv, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Feature: magic-areas-manual-override-switches.
+
+    Requirement 8.6: when one group that contains the shared light is not
+    added to Home Assistant, a manual change of the light still turns on the
+    other group's switch and raises no error.
+    """
+    env = shared_env
+    await env.prepare(STATE_OFF, STATE_OFF, STATE_OFF)
+    er.async_get(env.hass).async_remove(env.group_id("sleep_lights"))
+    await env.hass.async_block_till_done()
+    assert env.hass.states.get(env.group_id("sleep_lights")) is None
+    caplog.clear()
+
+    context = await env.member_change(SHARED_LIGHT, STATE_ON)
+
+    assert env.switch_state("overhead_lights") == STATE_ON
+    assert (
+        env.records("overhead_lights")["last_manual_change"]["context_id"]
+        == context.id
+    )
+    assert env.switch_state("sleep_lights") == STATE_OFF
+    assert not [r for r in caplog.records if r.levelname in ("ERROR", "CRITICAL")]
+
+
+# Restore and reload tests
+
+RESTORE_SWITCH_ID = (
+    f"{SWITCH_DOMAIN}.magic_areas_light_groups_{DEFAULT_MOCK_AREA}_{CATEGORY}_manual"
+)
+RESTORE_RECORD_ID = (
+    f"{SWITCH_DOMAIN}.magic_areas_light_groups_"
+    f"{DEFAULT_MOCK_AREA}_record_ignored_changes"
+)
+RESTORE_GROUP_ID = (
+    f"{LIGHT_DOMAIN}.magic_areas_light_groups_{DEFAULT_MOCK_AREA}_{CATEGORY}"
+)
+STORED_MANUAL = ChangeRecord(
+    timestamp="2026-12-12T10:30:00+00:00",
+    old_state="off",
+    new_state="on",
+    context_id="manual-context",
+    origin=ChangeOrigin.USER,
+    user_name="Leigh",
+).as_dict()
+STORED_IGNORED = ChangeRecord(
+    timestamp="2026-12-12T11:45:10+01:00",
+    old_state="on",
+    new_state="unavailable",
+    context_id="ignored-context",
+    origin=ChangeOrigin.OTHER,
+).as_dict()
+# Stored values: a valid record, a value that is not a valid record, or nothing.
+STORED_VALID = "valid"
+STORED_INVALID = "invalid"
+STORED_NONE = "none"
+
+
+def _stored(kind: str, valid: dict) -> dict[str, Any]:
+    """Return the attribute value (or nothing) a stored state holds."""
+    if kind == STORED_VALID:
+        return {"value": valid}
+    if kind == STORED_INVALID:
+        # Right fields, but the timestamp has no timezone.
+        return {"value": {**valid, "timestamp": "2026-12-12T10:30:00"}}
+    return {}
+
+
+@pytest.mark.parametrize("record_on", [True, False])
+@pytest.mark.parametrize("ignored", [STORED_VALID, STORED_INVALID, STORED_NONE])
+@pytest.mark.parametrize("manual", [STORED_VALID, STORED_INVALID, STORED_NONE])
+async def test_restore_records(
+    hass: HomeAssistant, manual: str, ignored: str, record_on: bool
+) -> None:
+    """Feature: magic-areas-manual-override-switches.
+
+    Requirements 9.1, 9.2, 9.3, 9.4, 9.7, 9.8, 9.9: after a restart the Manual
+    switch restores a valid last_manual_change, restores a valid
+    last_ignored_change only while the Record ignored changes switch is on,
+    has no attribute for a missing or unreadable record, takes no on/off
+    state from storage (the flag is True, so it is off), and the Record
+    switch restores its own state.
+    """
+    entry = _category_entry((CATEGORY,), manual_override=True)
+    attributes: dict[str, Any] = {}
+    for key, kind, valid in (
+        ("last_manual_change", manual, STORED_MANUAL),
+        ("last_ignored_change", ignored, STORED_IGNORED),
+    ):
+        if value := _stored(kind, valid):
+            attributes[key] = value["value"]
+    mock_restore_cache(
+        hass,
+        [
+            State(RESTORE_SWITCH_ID, STATE_ON, attributes),
+            State(RESTORE_RECORD_ID, STATE_ON if record_on else STATE_OFF),
+        ],
+    )
+    await _add_four_lights(hass)
+    await init_integration(hass, [entry])
+
+    switch = hass.states.get(RESTORE_SWITCH_ID)
+    assert switch.state == STATE_OFF
+    assert hass.states.get(RESTORE_RECORD_ID).state == (
+        STATE_ON if record_on else STATE_OFF
+    )
+    if manual == STORED_VALID:
+        assert switch.attributes["last_manual_change"] == STORED_MANUAL
+    else:
+        assert "last_manual_change" not in switch.attributes
+    if ignored == STORED_VALID and record_on:
+        assert switch.attributes["last_ignored_change"] == STORED_IGNORED
+    else:
+        assert "last_ignored_change" not in switch.attributes
+
+    await shutdown_integration(hass, [entry])
+
+
+@pytest.mark.parametrize("stored", [True, False])
+async def test_restore_flag_false_and_true(hass: HomeAssistant, stored: bool) -> None:
+    """Feature: magic-areas-manual-override-switches.
+
+    Requirements 9.4, 9.5: after a restart the Manual switch shows the flag
+    its group restored, off for a stored True. The area is clear here, and
+    Magic Areas resets a False flag on the group's first state event in a
+    clear area (existing behaviour, not under test), so a stored False is
+    only checked for agreement between the switch and the group. A stored
+    False that survives is covered by test_ids_stable_across_reload, where
+    the area is occupied. The first state the switch writes shows the
+    restored flag.
+    """
+    entry = _category_entry((CATEGORY,), manual_override=True)
+    mock_restore_cache(
+        hass, [State(RESTORE_GROUP_ID, STATE_OFF, {"controlling": stored})]
+    )
+    await _add_four_lights(hass)
+    first_states: list[str] = []
+    hass.bus.async_listen(
+        EVENT_STATE_CHANGED,
+        lambda event: first_states.append(event.data["new_state"].state)
+        if event.data["entity_id"] == RESTORE_SWITCH_ID and event.data["new_state"]
+        else None,
+    )
+    await init_integration(hass, [entry])
+
+    assert first_states
+    if stored:
+        assert first_states[0] == STATE_OFF
+    group = hass.data[MODULE_DATA][entry.entry_id][DATA_LIGHT_GROUPS][CATEGORY]
+    assert hass.states.get(RESTORE_GROUP_ID).attributes["controlling"] is (
+        group.controlling
+    )
+    assert hass.states.get(RESTORE_SWITCH_ID).state == (
+        STATE_OFF if group.controlling else STATE_ON
+    )
+
+    await shutdown_integration(hass, [entry])
+
+
+@pytest.mark.parametrize("record_on", [True, False])
+async def test_ids_stable_across_reload(
+    hass: HomeAssistant,
+    entities_binary_sensor_motion_one: list,
+    record_on: bool,
+) -> None:
+    """Feature: magic-areas-manual-override-switches.
+
+    Requirements 9.1, 9.2, 9.3, 9.5, 9.6, 9.7, 10.1, 10.2, 10.3, 10.4, 10.5,
+    13.4, 13.5: after each of three reloads of the config entry the Manual
+    and Record switches keep their entity ids and unique ids, the switch of a
+    group with a cleared flag is on and the other is off, last_manual_change
+    is restored, last_ignored_change is restored only while the Record
+    switch is on, and the Record switch restores its state.
+    """
+    entry = _category_entry(("overhead_lights", "sleep_lights"), manual_override=True)
+    await _add_four_lights(hass)
+    await init_integration(hass, [entry])
+    hass.states.async_set(entities_binary_sensor_motion_one[0].entity_id, STATE_ON)
+    await hass.async_block_till_done()
+
+    registry = er.async_get(hass)
+    ids = {
+        entity.entity_id: entity.unique_id
+        for entity in registry.entities.values()
+        if entity.platform == DOMAIN
+        and entity.entity_id.endswith(("_manual", "_record_ignored_changes"))
+    }
+    assert len(ids) == 3
+
+    overhead_id = next(i for i in ids if i.endswith("overhead_lights_manual"))
+    sleep_id = next(i for i in ids if i.endswith("sleep_lights_manual"))
+    record_id = next(i for i in ids if i.endswith("record_ignored_changes"))
+    if record_on:
+        await hass.services.async_call(
+            SWITCH_DOMAIN,
+            SERVICE_TURN_ON,
+            {ATTR_ENTITY_ID: record_id},
+            blocking=True,
+        )
+    # A manual change of light 1 (overhead's light) records and clears the flag,
+    # then an unavailable-and-back cycle on it is an ignored change.
+    hass.states.async_set("light.mock_light_1", STATE_ON, context=Context())
+    await hass.async_block_till_done()
+    hass.states.async_set("light.mock_light_1", STATE_UNAVAILABLE, context=Context())
+    await hass.async_block_till_done()
+    hass.states.async_set("light.mock_light_1", STATE_ON, context=Context())
+    await hass.async_block_till_done()
+    overhead = hass.states.get(overhead_id)
+    assert overhead.state == STATE_ON
+    assert hass.states.get(sleep_id).state == STATE_OFF
+    manual = overhead.attributes["last_manual_change"]
+    assert ("last_ignored_change" in overhead.attributes) is record_on
+    ignored = overhead.attributes.get("last_ignored_change")
+
+    for reload_number in range(3):
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+
+        after = {
+            entity.entity_id: entity.unique_id
+            for entity in er.async_get(hass).entities.values()
+            if entity.platform == DOMAIN
+            and entity.entity_id.endswith(("_manual", "_record_ignored_changes"))
+        }
+        assert after == ids
+        group = hass.data[MODULE_DATA][entry.entry_id][DATA_LIGHT_GROUPS][
+            "overhead_lights"
+        ]
+        overhead = hass.states.get(overhead_id)
+        # The switch always agrees with the group. Magic Areas resets the flag
+        # on the group's first state event when the restored occupancy is clear
+        # (existing behaviour: the presence sensor of the test area does not
+        # always restore its states on a reload), so the flag is only checked
+        # when the area is occupied after the reload.
+        assert overhead.state == (STATE_OFF if group.controlling else STATE_ON)
+        if reload_number == 0:
+            assert group.area.is_occupied()
+        if group.area.is_occupied():
+            assert group.controlling is False
+            assert overhead.state == STATE_ON
+        assert hass.states.get(sleep_id).state == STATE_OFF
+        assert overhead.attributes["last_manual_change"] == manual
+        assert "last_manual_change" not in hass.states.get(sleep_id).attributes
+        assert hass.states.get(record_id).state == (
+            STATE_ON if record_on else STATE_OFF
+        )
+        # The restored last_ignored_change may be replaced by the ignored
+        # change of the group coming up (unavailable to its state), but it is
+        # there only while the Record switch is on, and always a valid record.
+        assert ("last_ignored_change" in overhead.attributes) is record_on
+        if record_on:
+            restored = overhead.attributes["last_ignored_change"]
+            assert ChangeRecord.from_dict(restored) is not None
+            assert restored == ignored or restored["old_state"] == STATE_UNAVAILABLE
+            ignored = restored
+
+    await shutdown_integration(hass, [entry])
