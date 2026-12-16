@@ -1,5 +1,6 @@
 """Tests for the light group Manual override switches."""
 
+import asyncio
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
@@ -1265,6 +1266,40 @@ async def test_ignored_change_recording_on_and_off(
     assert env.records == {"last_manual_change": manual}
     assert env.switch_state() == STATE_ON
     assert env.group.controlling is False
+
+
+async def test_ignored_attribute_update_uses_last_updated(env: SwitchEnv) -> None:
+    """Feature: magic-areas-manual-override-switches.
+
+    Requirements 5.2, 6.4: an ignored attribute-only update (on to on, such as
+    an Adaptive Lighting brightness change) is stamped with when the update
+    happened (last_updated), not when the group last switched state
+    (last_changed, which an attribute-only update leaves alone). A real
+    off-to-on change is stamped the same either way.
+    """
+    await env.call(env.record_id, SERVICE_TURN_ON)
+    await _member_change(env, STATE_ON)  # real change: last_changed == last_updated
+    manual = env.records["last_manual_change"]
+    switched_at = dt_util.as_local(env.hass.states.get(env.group_id).last_changed)
+    assert manual["timestamp"] == switched_at.isoformat()
+
+    before = env.hass.states.get(env.group_id)
+    assert before.last_updated > before.last_changed  # the take-control flag write
+    await asyncio.sleep(0.01)  # real clock: HA stamps states with the wall time
+    env.hass.states.async_set(
+        env.group_id, STATE_ON, {**before.attributes, "brightness": 77}
+    )
+    await env.hass.async_block_till_done()
+
+    group_state = env.hass.states.get(env.group_id)
+    assert group_state.last_updated > before.last_updated
+    assert group_state.last_changed == before.last_changed  # attribute-only
+    ignored = env.records["last_ignored_change"]
+    assert (
+        ignored["timestamp"] == dt_util.as_local(group_state.last_updated).isoformat()
+    )
+    assert ignored["timestamp"] != switched_at.isoformat()
+    assert env.records["last_manual_change"] == manual
 
 
 @pytest.mark.parametrize("light_control", [LIGHT_CONTROL_OFF, LIGHT_CONTROL_ON])
