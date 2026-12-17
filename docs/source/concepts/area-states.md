@@ -32,6 +32,9 @@ In addition to presence, Magic Areas tracks a set of **secondary states** that p
 | `accented`      | Accent Entity               |
 | `extended`      | Automatically, after area stays occupied for longer than `Extended Time` seconds |
 
+!!! note "Sleep and Accent vs. Sleep lights and Accent lights"
+    **Sleep** and **Accent** (the `sleep` and `accented` states) describe what the room is doing now. **Sleep lights** and **Accent lights** are [light categories](../features/light-groups.md#light-categories), which are lists of lights. They share a name but are separate things. A room can be in the Sleep state without having any Sleep lights.
+
 Secondary states are optional but very useful — especially when layering automations or refining behavior per room.
 
 ## 💡 How Secondary States Are Used
@@ -39,7 +42,7 @@ Secondary states are optional but very useful — especially when layering autom
 Several Magic Areas features take advantage of these secondary states to fine-tune their behavior:
 
 - **[Light Groups](../features/light-groups.md)**
-  Use both presence and secondary states to determine which lights to turn on (e.g. only accent lighting when sleeping or dark).
+  Use presence, `sleep`, `accented`, `extended` and `dark`/`bright` to decide which lights are on. `sleep` and `accented` pick the *situation* (Normally, While Sleep is on, While Accent is on, or both), `extended` is used by the choice "On once occupied for N min", and `dark`/`bright` is used by "Only on when it's dark".
 
 - **[Climate Control](../features/climate-control.md)**
   Can trigger presets based on state (e.g. only change temperature after an area has been `occupied` for a while → `extended`).
