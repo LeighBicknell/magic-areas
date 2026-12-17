@@ -98,11 +98,24 @@ If Home Assistant restarts while someone is in the room, Magic Areas remembers t
 
 **Example.** `light.desk` is in Task lights and Accent lights. Task lights say off, and Accent lights say on. The light is on.
 
-**Lights in no category.** Lights in the area that are in no category are not switched on by Magic Areas. At the bottom of the form there is a setting, **Lights not in any category: Turn off when the room becomes clear**. When it is ticked (the default), those lights are switched off when the room becomes clear. When it is not ticked, Magic Areas leaves them alone.
+**Lights in no category.** Lights in the area that are in no category are not switched on by Magic Areas. At the bottom of the form there is a checkbox, **Turn off lights that aren't in any category when the room becomes clear**. When it is ticked (the default), those lights are switched off when the room becomes clear. When it is not ticked, Magic Areas leaves them alone.
 
-The help text under the checkbox lists the lights concerned ("Currently (when this form was opened): ..."), or says "Every light in this area is in a category (when this form was opened)". It reflects the saved settings at the moment you opened the form, so it does not change while you edit.
+The help text under the checkbox lists the lights concerned. It starts with "These lights aren't in any category (as of when this form was opened):" followed by one line per light, or says "Every light in this area is in a category (as of when this form was opened)." when there are none. It reflects the saved settings at the moment you opened the form, so it does not change while you edit.
+
+If one of those lights is itself a group of lights, its line says so, for example: "Office All Lights is a group of Desk lamp, Ceiling, Shelf. Turning it off also turns those lights off. To stop Magic Areas switching it, add it to Exclude entities in Basic area options." See the next section.
 
 Lights in no category never count as manual, because Magic Areas doesn't track them.
+
+### Light groups from other integrations
+
+Some integrations create a light that is a group of the other lights in an area. The Linus Dashboard, for example, creates an "All Lights" light for each area, such as `light.linus_dashboard_all_lights_area_office`. Magic Areas sees it as a light that is in no category.
+
+When the room becomes clear and the checkbox above is ticked, Magic Areas turns that group off, and the group turns off all its member lights. This includes lights set to "On, even when the room is clear" and lights that are manual. Magic Areas treats the group as a separate light, so the rule that a light stays on if any of its categories wants it on does not apply to the members.
+
+**Example.** The office has a desk lamp set to "On, even when the room is clear", and the Linus Dashboard group `Office All Lights` contains the desk lamp and the ceiling light. When the office becomes clear, Magic Areas turns off `Office All Lights`, and the desk lamp goes off with it.
+
+The form lists such a group in the help text with its member lights, so you can see it. To stop Magic Areas switching it, add the group to **Exclude entities** in **Basic area options**. That removes it from the area for Magic Areas only. It does not change the group or the other integration.
+
 
 ## ✋ Manual control, light by light
 
@@ -301,7 +314,7 @@ For each category with lights, Magic Areas looks at the old list of states (the 
 | Setting | Converted to |
 |---------|--------------|
 | Only on when it's dark | Ticked for every category, because the old behaviour always switched lights off when the room was bright (if the area had a Dark entity). |
-| Lights not in any category: Turn off when the room becomes clear | Ticked. |
+| Turn off lights that aren't in any category when the room becomes clear | Ticked. |
 | A category with no lights | The defaults of a new category. |
 | Old `sleep` or `accented` for an area that no longer has that entity | Still converted, into the hidden dropdown, so it is there if you set the entity again. |
 

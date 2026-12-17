@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import voluptuous as vol
@@ -71,9 +71,19 @@ LIGHTS_HELP = (
     "A light can be in more than one category. "
     "It is on if any of its categories turns it on."
 )
-UNCATEGORISED_LABEL = "Turn off when the room becomes clear"
+UNCATEGORISED_LABEL = (
+    "Turn off lights that aren't in any category when the room becomes clear"
+)
 UNCATEGORISED_NONE_TEXT = (
-    "Every light in this area is in a category (when this form was opened)."
+    "Every light in this area is in a category (as of when this form was opened)."
+)
+UNCATEGORISED_LIST_INTRO = (
+    "These lights aren't in any category (as of when this form was opened):"
+)
+UNCATEGORISED_GROUP_TEMPLATE = (
+    "{name} is a group of {members}. Turning it off also turns those lights off. "
+    "To stop Magic Areas switching it, add it to Exclude entities in "
+    "Basic area options."
 )
 
 _SUMMARY_SITUATION_NAMES: dict[Situation, str] = {
@@ -94,6 +104,9 @@ class FormContext:
     extended_time: int
     area_lights: Sequence[str]  # lights offered in the pickers
     uncategorised_lights: Sequence[str]  # names for the help text
+    # For each uncategorised light that is a light group: its member lights'
+    # friendly names. Keyed by the light's name as in uncategorised_lights.
+    uncategorised_groups: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 def _settings_for(
@@ -145,11 +158,34 @@ def category_summary(settings: CategorySettings, ctx: FormContext) -> str:
     return " · ".join(parts)
 
 
-def uncategorised_help(names: Sequence[str]) -> str:
-    """Return the help text for the uncategorised lights setting."""
+def uncategorised_help(
+    names: Sequence[str], groups: Mapping[str, tuple[str, ...]] | None = None
+) -> str:
+    """Return the help text for the uncategorised lights setting.
+
+    Home Assistant's options flow renders ``data_description`` with
+    ``ha-markdown`` (frontend ``show-dialog-options-flow.ts``,
+    ``renderShowFormStepFieldHelper``, with ``breaks``), so the text is a
+    markdown bullet list with one line per light. A light that is a key of
+    ``groups`` gets a line naming its member lights and the Exclude entities
+    advice.
+    """
     if not names:
         return UNCATEGORISED_NONE_TEXT
-    return f"Currently (when this form was opened): {', '.join(names)}."
+    groups = groups or {}
+    lines = []
+    for name in names:
+        members = groups.get(name)
+        if members:
+            lines.append(
+                "- "
+                + UNCATEGORISED_GROUP_TEMPLATE.format(
+                    name=name, members=", ".join(members)
+                )
+            )
+        else:
+            lines.append(f"- {name}")
+    return UNCATEGORISED_LIST_INTRO + "\n\n" + "\n".join(lines)
 
 
 def _choice_selector(ctx: FormContext) -> SelectSelector:
