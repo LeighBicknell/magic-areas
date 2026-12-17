@@ -193,7 +193,7 @@ class MagicConfigEntryVersion(IntEnum):
     """Magic Area config entry version."""
 
     MAJOR = 2
-    MINOR = 1
+    MINOR = 2
 
 
 class MagicAreasFeatureInfo:
@@ -917,6 +917,21 @@ FAN_GROUP_FEATURE_SCHEMA = vol.Schema(
     extra=vol.REMOVE_EXTRA,
 )
 
+# --- Light rules (Wave 0) ---
+CONF_LIGHT_RULES = "light_rules"  # key inside enabled_features["light_groups"]
+LIGHT_RULES_KEY_VERSION = "version"  # value 1
+LIGHT_RULES_KEY_CATEGORIES = "categories"  # {category: {...}}
+LIGHT_RULES_KEY_CHOICES = "choices"  # {situation: choice}
+LIGHT_RULES_KEY_DARK_ONLY = "dark_only"  # bool
+LIGHT_RULES_KEY_ARRIVE_OR_CLEAR = "arrive_or_clear"  # bool
+LIGHT_RULES_KEY_UNCATEGORISED = "uncategorised_off_when_clear"  # bool
+DATA_LIGHT_RUNTIME = "light_runtime"
+ATTR_MANUAL_LIGHTS = "manual_lights"
+ATTR_REASONS = "reasons"
+ATTR_HELD_RESULT = "held_result"
+ATTR_CONTROLLING = "controlling"
+ISSUE_LIGHT_RULES_STATE_ONLY = "light_rules_state_only"
+
 LIGHT_GROUP_FEATURE_SCHEMA = vol.Schema(
     {
         vol.Optional(CONF_OVERHEAD_LIGHTS, default=[]): cv.entity_ids,
@@ -941,6 +956,7 @@ LIGHT_GROUP_FEATURE_SCHEMA = vol.Schema(
         vol.Optional(
             CONF_TASK_LIGHTS_ACT_ON, default=DEFAULT_LIGHT_GROUP_ACT_ON
         ): cv.ensure_list,
+        vol.Optional(CONF_LIGHT_RULES): dict,
     },
     extra=vol.REMOVE_EXTRA,
 )

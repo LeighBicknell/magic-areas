@@ -27,6 +27,7 @@ from custom_components.magic_areas.const import (
     MagicConfigEntryVersion,
 )
 from custom_components.magic_areas.helpers.area import get_magic_area_for_config_entry
+from custom_components.magic_areas.light_control.migration import async_convert_entry
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -196,6 +197,9 @@ async def async_migrate_entry(hass, config_entry: ConfigEntry):
         )
 
         return False
+
+    if config_entry.minor_version < 2:
+        async_convert_entry(hass, config_entry)
 
     hass.config_entries.async_update_entry(
         config_entry,

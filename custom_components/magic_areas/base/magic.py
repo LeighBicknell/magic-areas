@@ -43,8 +43,8 @@ from custom_components.magic_areas.const import (
     CONF_INCLUDE_ENTITIES,
     CONF_PRESENCE_DEVICE_PLATFORMS,
     CONF_PRESENCE_SENSOR_DEVICE_CLASS,
+    CONF_SECONDARY_STATES,
     CONF_TYPE,
-    CONFIGURABLE_AREA_STATE_MAP,
     DATA_AREA_OBJECT,
     DEFAULT_IGNORE_DIAGNOSTIC_ENTITIES,
     DEFAULT_PRESENCE_DEVICE_PLATFORMS,
@@ -58,6 +58,10 @@ from custom_components.magic_areas.const import (
     MagicAreasEvents,
     MetaAreaAutoReloadSettings,
     MetaAreaType,
+)
+from custom_components.magic_areas.util import (
+    configured_state_entity,
+    is_state_configured,
 )
 
 # Classes
@@ -158,18 +162,14 @@ class MagicArea:
         return state in self.states
 
     def has_configured_state(self, state) -> bool:
-        """Check if area supports a given state."""
-        state_opts = CONFIGURABLE_AREA_STATE_MAP.get(state, None)
+        """Return True if the area has an entity set for this state."""
+        return is_state_configured(self.config.get(CONF_SECONDARY_STATES, {}), state)
 
-        if not state_opts:
-            return False
-
-        state_entity, state_value = state_opts
-
-        if state_entity and state_value:
-            return True
-
-        return False
+    def configured_state_entity(self, state) -> str | None:
+        """Return the entity id set for this state, or None."""
+        return configured_state_entity(
+            self.config.get(CONF_SECONDARY_STATES, {}), state
+        )
 
     def has_feature(self, feature) -> bool:
         """Check if area has a given feature."""

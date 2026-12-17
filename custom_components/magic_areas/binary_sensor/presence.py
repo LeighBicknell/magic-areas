@@ -98,10 +98,7 @@ class AreaStateTrackerEntity(BinaryMagicEntity):
         configurable_states = self._get_configured_secondary_states()
 
         for configurable_state in configurable_states:
-            configurable_state_entity = CONFIGURABLE_AREA_STATE_MAP[configurable_state]
-            tracked_entity = self.area.config.get(CONF_SECONDARY_STATES, {}).get(
-                configurable_state_entity, None
-            )
+            tracked_entity = self.area.configured_state_entity(configurable_state)
             if not tracked_entity:
                 continue
 
@@ -187,15 +184,8 @@ class AreaStateTrackerEntity(BinaryMagicEntity):
         """Return configured secondary states."""
         secondary_states = []
 
-        for (
-            configurable_state,
-            configurable_state_entity,
-        ) in CONFIGURABLE_AREA_STATE_MAP.items():
-            secondary_state_entity = self.area.config.get(
-                CONF_SECONDARY_STATES, {}
-            ).get(configurable_state_entity, None)
-
-            if not secondary_state_entity:
+        for configurable_state in CONFIGURABLE_AREA_STATE_MAP:
+            if not self.area.has_configured_state(configurable_state):
                 continue
 
             secondary_states.append(configurable_state)
@@ -400,11 +390,9 @@ class AreaStateTrackerEntity(BinaryMagicEntity):
             states.append(AreaStates.DARK)
 
         for configurable_state in configurable_states:
-            configurable_state_entity = CONFIGURABLE_AREA_STATE_MAP[configurable_state]
-
-            secondary_state_entity = self.area.config.get(
-                CONF_SECONDARY_STATES, {}
-            ).get(configurable_state_entity, None)
+            secondary_state_entity = self.area.configured_state_entity(
+                configurable_state
+            )
 
             if not secondary_state_entity:
                 continue

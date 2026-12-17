@@ -1,6 +1,8 @@
 """Manual override switches for light groups."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
+import logging
 from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
@@ -15,7 +17,8 @@ from homeassistant.util import dt as dt_util
 from custom_components.magic_areas.base.entities import MagicEntity
 from custom_components.magic_areas.base.magic import MagicArea
 from custom_components.magic_areas.const import (
-    DATA_LIGHT_GROUPS,
+    ATTR_MANUAL_LIGHTS,
+    DATA_LIGHT_RUNTIME,
     MODULE_DATA,
     SIGNAL_LIGHT_GROUP_CHANGE,
     ChangeKind,
@@ -23,8 +26,12 @@ from custom_components.magic_areas.const import (
     MagicAreasFeatureInfoLightGroupsManual,
     MagicAreasFeatureInfoLightGroupsRecordIgnored,
 )
-from custom_components.magic_areas.light import AreaLightGroup, GroupChange
+from custom_components.magic_areas.light import GroupChange, light_group_categories
+from custom_components.magic_areas.light_control.runtime import TrackerLike
+from custom_components.magic_areas.light_control.types import HowManual, TrackerChange
 from custom_components.magic_areas.switch.base import SwitchBase
+
+_LOGGER = logging.getLogger(__name__)
 
 RECORD_STRING_FIELDS = ("timestamp", "old_state", "new_state", "context_id")
 
@@ -97,7 +104,7 @@ def build_record(change: GroupChange, user_name: str | None) -> ChangeRecord:
 
 
 class ManualOverrideSwitch(MagicEntity, SwitchEntity):
-    """On while a light group is under manual control. A view of its flag."""
+    """On while any light of the category is manual. A view of the light tracker."""
 
     feature_info = MagicAreasFeatureInfoLightGroupsManual()
     _attr_should_poll = False
@@ -117,23 +124,61 @@ class ManualOverrideSwitch(MagicEntity, SwitchEntity):
         self._last_ignored: ChangeRecord | None = None
         self._recording = False
         self._last_written_on: bool | None = None
+        self._subscribed_tracker: TrackerLike | None = None
+        self._unsubscribe_tracker: Callable[[], None] | None = None
 
-    def _group(self) -> AreaLightGroup | None:
-        """Return the light group once it exists and has been added."""
+    def _runtime(self) -> Any | None:
+        """Return the light runtime of the area once it exists."""
         data = self.hass.data.get(MODULE_DATA, {}).get(self.area.hass_config.entry_id)
-        group = (data or {}).get(DATA_LIGHT_GROUPS, {}).get(self.category)
-        return group if group is not None and group.hass is not None else None
+        return (data or {}).get(DATA_LIGHT_RUNTIME)
+
+    def _tracker(self) -> TrackerLike | None:
+        """Return the light tracker once it exists."""
+        runtime = self._runtime()
+        return runtime.tracker if runtime is not None else None
+
+    def _category_lights(self) -> list[str]:
+        """Return the lights of this category, available or not."""
+        return light_group_categories(self.area).get(self.category, [])
+
+    def _manual_lights(self) -> list[str]:
+        """Return the lights of this category that are manual."""
+        tracker = self._tracker()
+        if tracker is None:
+            return []
+        return [
+            entity_id
+            for entity_id in self._category_lights()
+            if tracker.is_manual(entity_id)
+        ]
+
+    def _ensure_subscribed(self) -> None:
+        """Subscribe to the tracker once it exists (and again if it is replaced)."""
+        tracker = self._tracker()
+        if tracker is self._subscribed_tracker:
+            return
+        if self._unsubscribe_tracker is not None:
+            self._unsubscribe_tracker()
+            self._unsubscribe_tracker = None
+        self._subscribed_tracker = tracker
+        if tracker is not None:
+            self._unsubscribe_tracker = tracker.subscribe(self._handle_tracker_change)
+
+    @callback
+    def _handle_tracker_change(self, change: TrackerChange) -> None:
+        """Update the state when one of this category's lights changed."""
+        if change.lights.intersection(self._category_lights()):
+            self._write()
 
     @property
     def is_on(self) -> bool:
-        """Return True while the group is not under Magic Areas control."""
-        group = self._group()
-        return group is not None and not group.controlling
+        """Return True while any light of the category is manual."""
+        return bool(self._manual_lights())
 
     @property
-    def extra_state_attributes(self) -> dict[str, dict[str, str]]:
-        """Return the recorded changes."""
-        attributes = {}
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return the manual lights and the recorded changes."""
+        attributes: dict[str, Any] = {ATTR_MANUAL_LIGHTS: self._manual_lights()}
         if self._last_manual:
             attributes["last_manual_change"] = self._last_manual.as_dict()
         if self._recording and self._last_ignored:
@@ -165,7 +210,17 @@ class ManualOverrideSwitch(MagicEntity, SwitchEntity):
                 self.hass, [self._record_entity_id], self._handle_record_switch
             )
         )
+        self.async_on_remove(self._unsubscribe_all)
+        self._ensure_subscribed()
         self._write()
+
+    @callback
+    def _unsubscribe_all(self) -> None:
+        """Drop the tracker subscription."""
+        if self._unsubscribe_tracker is not None:
+            self._unsubscribe_tracker()
+        self._unsubscribe_tracker = None
+        self._subscribed_tracker = None
 
     def _write(self) -> None:
         """Write state and remember the on/off value written."""
@@ -199,6 +254,7 @@ class ManualOverrideSwitch(MagicEntity, SwitchEntity):
     @callback
     def _handle_change(self, change: GroupChange) -> None:
         """Handle a notice from the light group."""
+        self._ensure_subscribed()
         if change.kind == ChangeKind.MANUAL:
             self._store_record("_last_manual", change)
         elif change.kind == ChangeKind.IGNORED:
@@ -216,23 +272,21 @@ class ManualOverrideSwitch(MagicEntity, SwitchEntity):
             self._last_ignored = None
         self._write()
 
-    def _available_group(self) -> AreaLightGroup:
-        """Return the light group or raise if it is not available."""
-        if (group := self._group()) is None:
-            raise HomeAssistantError(f"{self.entity_id}: light group not available")
-        return group
+    def _available_tracker(self) -> TrackerLike:
+        """Return the light tracker or raise if it is not available."""
+        if (tracker := self._tracker()) is None:
+            raise HomeAssistantError(f"{self.entity_id}: light control not available")
+        self._ensure_subscribed()
+        return tracker
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        """Take control of the group away from Magic Areas."""
-        group = self._available_group()
-        if not group.controlling:
+        """Mark every light of the category manual, unavailable ones included."""
+        tracker = self._available_tracker()
+        changed = tracker.mark(self._category_lights(), HowManual.MARKED)
+        if not changed:
             return
-        try:
-            group.take_control()
-        except Exception as err:
-            raise HomeAssistantError(f"Control not taken: {err}") from err
 
-        state = self.hass.states.get(group.entity_id)
+        state = self.hass.states.get(self._group_entity_id)
         state_value = state.state if state else "unknown"
         context = self._context
         self._last_manual = ChangeRecord(
@@ -246,14 +300,19 @@ class ManualOverrideSwitch(MagicEntity, SwitchEntity):
         self._write()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        """Hand control of the group back to Magic Areas."""
-        group = self._available_group()
-        if group.controlling:
+        """Clear the manual lights of the category and apply the rules now."""
+        tracker = self._available_tracker()
+        tracker.clear(self._category_lights())
+        runtime = self._runtime()
+        coordinator = runtime.coordinator if runtime is not None else None
+        if coordinator is None:
+            _LOGGER.warning(
+                "%s: manual lights cleared but the rules were not applied: "
+                "no coordinator",
+                self.entity_id,
+            )
             return
-        try:
-            group.reset_control()
-        except Exception as err:
-            raise HomeAssistantError(f"Control not handed back: {err}") from err
+        coordinator.apply_rules()
 
 
 class RecordIgnoredChangesSwitch(SwitchBase):
