@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import itertools
+import json
+from pathlib import Path
 import random
 
 import pytest
@@ -13,6 +15,8 @@ from custom_components.magic_areas.light_control.form import (
     ARRIVE_OR_CLEAR_LABEL,
     DARK_ONLY_HELP,
     DARK_ONLY_LABEL,
+    UNCATEGORISED_LABEL,
+    UNCATEGORISED_NONE_TEXT,
     FormContext,
     available_situations,
     build_schema,
@@ -88,10 +92,88 @@ def test_help_texts():
     assert "aren't switched on or off again" in ARRIVE_OR_CLEAR_HELP
     assert "dark or bright" in ARRIVE_OR_CLEAR_HELP
     assert uncategorised_help([]) == (
-        "Every light in this area is in a category (when this form was opened)."
+        "Every light in this area is in a category (as of when this form was opened)."
     )
     assert uncategorised_help(["Lamp", "Plug"]) == (
-        "Currently (when this form was opened): Lamp, Plug."
+        "These lights aren't in any category (as of when this form was opened):"
+        "\n\n- Lamp\n- Plug"
+    )
+
+
+_GROUP_SENTENCE = (
+    "Turning it off also turns those lights off. "
+    "To stop Magic Areas switching it, add it to Exclude entities in "
+    "Basic area options."
+)
+_INTRO = "These lights aren't in any category (as of when this form was opened):"
+
+
+def test_uncategorised_help_empty_ignores_groups():
+    """Empty variant is used even when groups are passed."""
+    assert uncategorised_help([], {"Grp": ("A",)}) == UNCATEGORISED_NONE_TEXT
+
+
+def test_uncategorised_help_one_group():
+    """A group line names its members and the Exclude entities advice."""
+    text = uncategorised_help(["All lights"], {"All lights": ("Desk", "Lamp")})
+    assert text == (
+        f"{_INTRO}\n\n- All lights is a group of Desk, Lamp. {_GROUP_SENTENCE}"
+    )
+
+
+def test_uncategorised_help_two_groups():
+    """Each group gets its own line."""
+    text = uncategorised_help(["G1", "G2"], {"G1": ("A", "B"), "G2": ("C",)})
+    assert text == (
+        f"{_INTRO}\n\n"
+        f"- G1 is a group of A, B. {_GROUP_SENTENCE}\n"
+        f"- G2 is a group of C. {_GROUP_SENTENCE}"
+    )
+
+
+def test_uncategorised_help_member_without_friendly_name():
+    """A member shown by entity id (no friendly name) is listed as given."""
+    text = uncategorised_help(["Grp"], {"Grp": ("Desk", "light.no_name")})
+    assert "- Grp is a group of Desk, light.no_name. " in text
+
+
+def test_uncategorised_help_mix_of_plain_and_group():
+    """Plain and group lights keep their order, one line each."""
+    text = uncategorised_help(
+        ["Lamp", "Grp", "Plug"], {"Grp": ("A", "B"), "Other": ("X",)}
+    )
+    assert text == (
+        f"{_INTRO}\n\n- Lamp\n" f"- Grp is a group of A, B. {_GROUP_SENTENCE}\n- Plug"
+    )
+
+
+def test_uncategorised_empty_member_tuple_is_plain():
+    """A group with no members is listed as a plain light."""
+    assert uncategorised_help(["Grp"], {"Grp": ()}) == f"{_INTRO}\n\n- Grp"
+
+
+def test_form_context_groups_default_empty():
+    """FormContext.uncategorised_groups defaults to an empty mapping."""
+    assert make_ctx().uncategorised_groups == {}
+
+
+def test_uncategorised_label_matches_en_json():
+    """The label in en.json equals the label constant of the form."""
+    path = (
+        Path(__file__).parents[2]
+        / "custom_components"
+        / "magic_areas"
+        / "translations"
+        / "en.json"
+    )
+    strings = json.loads(path.read_text(encoding="utf-8"))
+    step = strings["options"]["step"]["feature_conf_light_groups"]
+    assert step["data"]["uncategorised_off_when_clear"] == UNCATEGORISED_LABEL
+    assert UNCATEGORISED_LABEL == (
+        "Turn off lights that aren't in any category when the room becomes clear"
+    )
+    assert step["data_description"]["uncategorised_off_when_clear"] == (
+        "{uncategorised_help}"
     )
 
 

@@ -115,8 +115,48 @@ async def test_sections_are_shown(hass: HomeAssistant, _lights) -> None:
         assert placeholders["task_lights_summary"] == "no lights"
         # mock_light_2 is in no category.
         help_text = placeholders["uncategorised_help"]
-        assert help_text.startswith("Currently (when this form was opened): ")
+        assert help_text.startswith(form_module.UNCATEGORISED_LIST_INTRO)
+        assert "- mock_light_2" in help_text
+        assert "is a group of" not in help_text
+    finally:
+        await shutdown_integration(hass, [entry])
+
+
+@pytest.mark.parametrize(
+    ("group_state", "members", "is_group"),
+    [
+        ("on", ["light.mock_light_1", "light.ghost"], True),
+        ("unavailable", ["light.mock_light_1"], False),
+        ("on", [], False),
+        ("on", "light.mock_light_1", False),
+    ],
+)
+async def test_group_membership_is_resolved(
+    hass: HomeAssistant,
+    _lights,
+    group_state: str,
+    members: object,
+    is_group: bool,
+) -> None:
+    """Requirements 11.3, 11.4: a light group lists its member names."""
+    entry = _entry()
+    await init_integration(hass, [entry])
+    try:
+        hass.states.async_set(
+            "light.mock_light_2",
+            group_state,
+            {"friendly_name": "mock_light_2", "entity_id": members},
+        )
+        result = await _open_step(hass, entry)
+        help_text = result["description_placeholders"]["uncategorised_help"]
         assert "mock_light_2" in help_text
+        if is_group:
+            # Unknown member falls back to its entity id.
+            assert "mock_light_2 is a group of mock_light_1, light.ghost" in help_text
+        else:
+            assert "is a group of" not in help_text
+        # The list of uncategorised lights does not change.
+        assert "mock_light_1 is a group" not in help_text
     finally:
         await shutdown_integration(hass, [entry])
 

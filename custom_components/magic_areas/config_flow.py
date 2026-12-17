@@ -17,7 +17,13 @@ from homeassistant.components.climate.const import (
 from homeassistant.components.light.const import DOMAIN as LIGHT_DOMAIN
 from homeassistant.components.media_player.const import DOMAIN as MEDIA_PLAYER_DOMAIN
 from homeassistant.components.sensor.const import DOMAIN as SENSOR_DOMAIN
-from homeassistant.const import ATTR_DEVICE_CLASS, ATTR_ENTITY_ID, CONF_NAME
+from homeassistant.const import (
+    ATTR_DEVICE_CLASS,
+    ATTR_ENTITY_ID,
+    CONF_NAME,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+)
 from homeassistant.core import callback
 from homeassistant.helpers.area_registry import async_get as areareg_async_get
 import homeassistant.helpers.config_validation as cv
@@ -937,6 +943,14 @@ class OptionsFlowHandler(config_entries.OptionsFlow, ConfigBase):
         categorised = {
             light for settings in current.values() for light in settings.lights
         }
+        uncategorised_ids = [
+            light for light in self.all_lights if light not in categorised
+        ]
+        groups: dict[str, tuple[str, ...]] = {}
+        for light in uncategorised_ids:
+            members = self._group_member_names(light)
+            if members:
+                groups[self._light_name(light)] = members
         ctx = FormContext(
             has_sleep_entity=is_state_configured(secondary_states, AREA_STATE_SLEEP),
             has_accent_entity=is_state_configured(secondary_states, AREA_STATE_ACCENT),
@@ -944,10 +958,9 @@ class OptionsFlowHandler(config_entries.OptionsFlow, ConfigBase):
             extended_time=extended_time,
             area_lights=self.all_lights,
             uncategorised_lights=[
-                self._light_name(light)
-                for light in self.all_lights
-                if light not in categorised
+                self._light_name(light) for light in uncategorised_ids
             ],
+            uncategorised_groups=groups,
         )
 
         if user_input is not None:
@@ -967,13 +980,27 @@ class OptionsFlowHandler(config_entries.OptionsFlow, ConfigBase):
             for category, settings in current.items()
         }
         placeholders["uncategorised_help"] = uncategorised_help(
-            ctx.uncategorised_lights
+            ctx.uncategorised_lights, ctx.uncategorised_groups
         )
         return self.async_show_form(
             step_id="feature_conf_light_groups",
             data_schema=build_schema(ctx, current, uncategorised),
             description_placeholders=placeholders,
         )
+
+    def _group_member_names(self, entity_id: str) -> tuple[str, ...]:
+        """Return the member names if the light is a group, else an empty tuple.
+
+        A missing or unavailable state, a non-list ``entity_id`` attribute or
+        an empty list all mean "plain light".
+        """
+        state = self.hass.states.get(entity_id)
+        if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            return ()
+        members = state.attributes.get(ATTR_ENTITY_ID)
+        if not isinstance(members, (list, tuple)):
+            return ()
+        return tuple(self._light_name(m) for m in members if isinstance(m, str))
 
     def _light_name(self, entity_id: str) -> str:
         """Return the friendly name of a light, or its entity id."""
