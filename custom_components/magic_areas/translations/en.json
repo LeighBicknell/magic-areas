@@ -432,7 +432,12 @@
       }
     }
   },
-  "issues": {},
+  "issues": {
+    "light_rules_state_only": {
+      "title": "{area}, {category}: setting changed in the upgrade",
+      "description": "These lights were set to switch only when the room's state changed (for example Sleep starting), not when someone arrived. The new settings can't do that, so they now also switch when someone arrives. Check them under Magic Areas → {area} → Configure light groups. Saving the light groups settings for the area removes this notice."
+    }
+  },
   "selector": {
     "light_rules_choice": {},
     "area_type": {
