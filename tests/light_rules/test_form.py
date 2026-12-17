@@ -15,6 +15,9 @@ from custom_components.magic_areas.light_control.form import (
     ARRIVE_OR_CLEAR_LABEL,
     DARK_ONLY_HELP,
     DARK_ONLY_LABEL,
+    SITUATION_HINT_NEITHER,
+    SITUATION_HINT_NO_ACCENT,
+    SITUATION_HINT_NO_SLEEP,
     UNCATEGORISED_LABEL,
     UNCATEGORISED_NONE_TEXT,
     FormContext,
@@ -23,6 +26,7 @@ from custom_components.magic_areas.light_control.form import (
     category_summary,
     choice_label,
     parse_submit,
+    situation_hint,
     uncategorised_help,
 )
 from custom_components.magic_areas.light_control.settings import (
@@ -175,6 +179,63 @@ def test_uncategorised_label_matches_en_json():
     assert step["data_description"]["uncategorised_off_when_clear"] == (
         "{uncategorised_help}"
     )
+
+
+def test_situation_hint_neither_entity():
+    """No Sleep and no Accent entity gives the 'Sleep or Accent' line."""
+    assert situation_hint(make_ctx()) == (
+        "\n\nTo also choose what these lights do while Sleep or Accent is on, "
+        "set a Sleep entity or an Accent entity in Advanced area state tracking."
+    )
+    assert SITUATION_HINT_NEITHER in situation_hint(make_ctx())
+
+
+def test_situation_hint_sleep_only():
+    """A Sleep entity and no Accent entity gives the 'Accent' line."""
+    assert situation_hint(make_ctx(has_sleep_entity=True)) == (
+        "\n\nTo also choose what these lights do while Accent is on, "
+        "set an Accent entity in Advanced area state tracking."
+    )
+    assert SITUATION_HINT_NO_ACCENT in situation_hint(make_ctx(has_sleep_entity=True))
+
+
+def test_situation_hint_accent_only():
+    """An Accent entity and no Sleep entity gives the 'Sleep' line."""
+    assert situation_hint(make_ctx(has_accent_entity=True)) == (
+        "\n\nTo also choose what these lights do while Sleep is on, "
+        "set a Sleep entity in Advanced area state tracking."
+    )
+    assert SITUATION_HINT_NO_SLEEP in situation_hint(make_ctx(has_accent_entity=True))
+
+
+def test_situation_hint_both_entities_is_empty():
+    """Both entities set gives an empty hint."""
+    ctx = make_ctx(has_sleep_entity=True, has_accent_entity=True)
+    assert situation_hint(ctx) == ""
+
+
+def test_situation_hint_in_en_json_description():
+    """en.json places the placeholder so an empty hint leaves no stray text."""
+    path = (
+        Path(__file__).parents[2]
+        / "custom_components"
+        / "magic_areas"
+        / "translations"
+        / "en.json"
+    )
+    strings = json.loads(path.read_text(encoding="utf-8"))
+    description = strings["options"]["step"]["feature_conf_light_groups"]["description"]
+    assert "{situation_hint}" in description
+    assert description.endswith("{situation_hint}")
+    empty = description.format(situation_hint="")
+    assert empty == empty.rstrip()
+    assert empty.endswith(".")
+    assert "\n\n\n" not in empty
+    both = make_ctx(has_sleep_entity=True)
+    full = description.format(situation_hint=situation_hint(both))
+    assert full.startswith(empty + "\n\n")
+    assert full.endswith(".")
+    assert full.count("\n\n") == 1
 
 
 def test_choice_labels_use_extended_time():

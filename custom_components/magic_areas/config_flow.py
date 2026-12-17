@@ -165,6 +165,7 @@ from custom_components.magic_areas.light_control.form import (
     build_schema,
     category_summary,
     parse_submit,
+    situation_hint,
     uncategorised_help,
 )
 from custom_components.magic_areas.light_control.issues import (
@@ -982,6 +983,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow, ConfigBase):
         placeholders["uncategorised_help"] = uncategorised_help(
             ctx.uncategorised_lights, ctx.uncategorised_groups
         )
+        placeholders["situation_hint"] = situation_hint(ctx)
         return self.async_show_form(
             step_id="feature_conf_light_groups",
             data_schema=build_schema(ctx, current, uncategorised),

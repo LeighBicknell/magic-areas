@@ -65,7 +65,7 @@
       },
       "feature_conf_light_groups": {
         "title": "Light Groups",
-        "description": "Choose which lights belong to each category and when each category should be on. Every category is a group you can also use on its own.",
+        "description": "Choose which lights belong to each category and when each category should be on. Every category is a group you can also use on its own.{situation_hint}",
         "data": {
           "uncategorised_off_when_clear": "Turn off lights that aren't in any category when the room becomes clear"
         },
