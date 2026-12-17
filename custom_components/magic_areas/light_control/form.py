@@ -29,6 +29,9 @@ from custom_components.magic_areas.const import (
     LIGHT_RULES_KEY_ARRIVE_OR_CLEAR,
     LIGHT_RULES_KEY_UNCATEGORISED,
 )
+from custom_components.magic_areas.light_control.settings import (
+    default_category_settings,
+)
 from custom_components.magic_areas.light_control.types import (
     CategorySettings,
     Choice,
@@ -69,21 +72,15 @@ LIGHTS_HELP = (
     "It is on if any of its categories turns it on."
 )
 UNCATEGORISED_LABEL = "Turn off when the room becomes clear"
-UNCATEGORISED_NONE_TEXT = "Every light in this area is in a category."
+UNCATEGORISED_NONE_TEXT = (
+    "Every light in this area is in a category (when this form was opened)."
+)
 
 _SUMMARY_SITUATION_NAMES: dict[Situation, str] = {
     Situation.NORMAL: "Normally",
     Situation.SLEEP: "Sleep",
     Situation.ACCENT: "Accent",
     Situation.BOTH: "Both",
-}
-
-# Defaults for a category with no stored settings (Requirement 7).
-_DEFAULT_ON: dict[str, tuple[Situation, ...]] = {
-    "overhead_lights": (Situation.NORMAL,),
-    "sleep_lights": (Situation.SLEEP, Situation.BOTH),
-    "accent_lights": (Situation.ACCENT, Situation.BOTH),
-    "task_lights": (),
 }
 
 
@@ -99,24 +96,10 @@ class FormContext:
     uncategorised_lights: Sequence[str]  # names for the help text
 
 
-def _default_settings(category: str) -> CategorySettings:
-    on = _DEFAULT_ON.get(category, ())
-    return CategorySettings(
-        category=category,
-        lights=(),
-        choices={
-            situation: Choice.OCCUPIED if situation in on else Choice.OFF
-            for situation in Situation
-        },
-        dark_only=True,
-        arrive_or_clear=False,
-    )
-
-
 def _settings_for(
     category: str, current: Mapping[str, CategorySettings]
 ) -> CategorySettings:
-    return current.get(category) or _default_settings(category)
+    return current.get(category) or default_category_settings(category)
 
 
 def choice_label(choice: Choice, extended_time: int) -> str:
@@ -166,7 +149,7 @@ def uncategorised_help(names: Sequence[str]) -> str:
     """Return the help text for the uncategorised lights setting."""
     if not names:
         return UNCATEGORISED_NONE_TEXT
-    return f"Currently: {', '.join(names)}."
+    return f"Currently (when this form was opened): {', '.join(names)}."
 
 
 def _choice_selector(ctx: FormContext) -> SelectSelector:

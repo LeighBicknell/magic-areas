@@ -114,7 +114,9 @@ async def test_sections_are_shown(hass: HomeAssistant, _lights) -> None:
         assert placeholders["overhead_lights_summary"].startswith("1 light")
         assert placeholders["task_lights_summary"] == "no lights"
         # mock_light_2 is in no category.
-        assert "mock_light_2" in placeholders["uncategorised_help"]
+        help_text = placeholders["uncategorised_help"]
+        assert help_text.startswith("Currently (when this form was opened): ")
+        assert "mock_light_2" in help_text
     finally:
         await shutdown_integration(hass, [entry])
 

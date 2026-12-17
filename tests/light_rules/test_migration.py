@@ -119,7 +119,7 @@ async def test_state_only_category_creates_one_issue(hass: HomeAssistant) -> Non
     assert issue is not None
     assert issue.translation_placeholders == {
         "area": "Kitchen",
-        "category": "task lights",
+        "category": "Task lights",
     }
 
 

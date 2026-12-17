@@ -34,14 +34,16 @@ def make_facts(**overrides: Any) -> AreaFacts:
     return AreaFacts(**values)
 
 
-def make_settings(category: str = "overhead_lights", **overrides: Any) -> CategorySettings:
+def make_settings(
+    category: str = "overhead_lights", **overrides: Any
+) -> CategorySettings:
     """Build CategorySettings.
 
     Defaults: one light, Choice.OCCUPIED in every situation, no dark-only, no
     arrive-or-clear. `choices` may be a partial mapping; missing situations
     keep the default.
     """
-    choices = {situation: Choice.OCCUPIED for situation in Situation}
+    choices = dict.fromkeys(Situation, Choice.OCCUPIED)
     choices.update(overrides.pop("choices", {}))
     lights = tuple(overrides.pop("lights", (f"light.{category}_1",)))
     values: dict[str, Any] = {
@@ -77,12 +79,25 @@ class FakeTracker:
         how: HowManual,
         since: datetime | None = None,
     ) -> frozenset[str]:
-        """Mark lights as manual. Return the lights that changed."""
+        """Mark lights as manual like LightTracker. Return the lights that changed.
+
+        A light that is already manual keeps its first record, unless the old
+        record was MARKED and `how` is not.
+        """
         lights = tuple(lights)
         self.calls.append(("mark", (lights, how, since)))
-        changed = frozenset(light for light in lights if light not in self.records)
+        changed_set: set[str] = set()
         for light in lights:
-            self.records[light] = ManualRecord(since=since or datetime.now(UTC), how=how)
+            old = self.records.get(light)
+            if old is not None and not (
+                old.how is HowManual.MARKED and how is not HowManual.MARKED
+            ):
+                continue
+            self.records[light] = ManualRecord(
+                since=since or datetime.now(UTC), how=how
+            )
+            changed_set.add(light)
+        changed = frozenset(changed_set)
         if changed:
             self._notify(TrackerChange("marked", changed))
         return changed
@@ -98,7 +113,9 @@ class FakeTracker:
             self._notify(TrackerChange("cleared", changed))
         return changed
 
-    def subscribe(self, callback: Callable[[TrackerChange], None]) -> Callable[[], None]:
+    def subscribe(
+        self, callback: Callable[[TrackerChange], None]
+    ) -> Callable[[], None]:
         """Subscribe to changes. Return the unsubscribe function."""
         self.calls.append(("subscribe", None))
         self._subscribers.append(callback)

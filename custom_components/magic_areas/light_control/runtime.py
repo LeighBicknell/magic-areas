@@ -5,13 +5,14 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from .types import HowManual, TrackerChange
 
 if TYPE_CHECKING:
     from ..light import AreaLightGroup
     from .commands import AreaCommandTracker
+    from .tracker import LightTracker
 
 
 class RulesApplier(Protocol):
@@ -38,7 +39,9 @@ class TrackerLike(Protocol):
     def clear(self, lights: Iterable[str]) -> frozenset[str]:
         """Clear manual lights. Return the lights that changed."""
 
-    def subscribe(self, callback: Callable[[TrackerChange], None]) -> Callable[[], None]:
+    def subscribe(
+        self, callback: Callable[[TrackerChange], None]
+    ) -> Callable[[], None]:
         """Subscribe to changes. Return the unsubscribe function."""
 
 
@@ -47,7 +50,7 @@ class AreaLightRuntime:
     """Runtime objects of one non-meta area, stored under DATA_LIGHT_RUNTIME."""
 
     commands: AreaCommandTracker
-    tracker: Any  # LightTracker (tracker.py, written by component D)
+    tracker: LightTracker
     groups: dict[str, AreaLightGroup] = field(default_factory=dict)
     all_group: AreaLightGroup | None = None
     coordinator: RulesApplier | None = None  # set by the Coordinator after setup

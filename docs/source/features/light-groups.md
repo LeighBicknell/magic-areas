@@ -100,7 +100,7 @@ If Home Assistant restarts while someone is in the room, Magic Areas remembers t
 
 **Lights in no category.** Lights in the area that are in no category are not switched on by Magic Areas. At the bottom of the form there is a setting, **Lights not in any category: Turn off when the room becomes clear**. When it is ticked (the default), those lights are switched off when the room becomes clear. When it is not ticked, Magic Areas leaves them alone.
 
-The help text under the checkbox lists the lights concerned, or says "Every light in this area is in a category".
+The help text under the checkbox lists the lights concerned ("Currently (when this form was opened): ..."), or says "Every light in this area is in a category (when this form was opened)". It reflects the saved settings at the moment you opened the form, so it does not change while you edit.
 
 Lights in no category never count as manual, because Magic Areas doesn't track them.
 
@@ -320,7 +320,7 @@ The minutes in "On once occupied for N min" always come from the area's **Extend
 
 The old "act on **state** only" setting meant a category reacted when Sleep or Accent changed but not when someone arrived. The new settings can't do exactly that. Such a category now also switches when someone arrives.
 
-For each category that had this setting, Magic Areas adds a notice in **Settings → Repairs**. It names the area and the category, for example "Bedroom, sleep lights: setting changed in the upgrade". The notice has no fix button.
+For each category that had this setting, Magic Areas adds a notice in **Settings → Repairs**. It names the area and the category, for example "Bedroom, Sleep lights: setting changed in the upgrade". The notice has no fix button.
 
 - Saving the light groups settings for the area removes the notice.
 - You can also press **Ignore** to dismiss it.

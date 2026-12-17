@@ -48,7 +48,7 @@ async def test_create_issue_names_area_and_category(hass: HomeAssistant) -> None
     assert issue.translation_key == "light_rules_state_only"
     assert issue.translation_placeholders == {
         "area": "Kitchen",
-        "category": "overhead lights",
+        "category": "Overhead lights",
     }
 
 

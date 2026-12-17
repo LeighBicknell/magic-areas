@@ -21,6 +21,9 @@ from custom_components.magic_areas.light_control.form import (
     parse_submit,
     uncategorised_help,
 )
+from custom_components.magic_areas.light_control.settings import (
+    default_category_settings,
+)
 from custom_components.magic_areas.light_control.types import Choice, Situation
 
 from tests.light_rules.factories import make_settings
@@ -84,8 +87,12 @@ def test_help_texts():
     )
     assert "aren't switched on or off again" in ARRIVE_OR_CLEAR_HELP
     assert "dark or bright" in ARRIVE_OR_CLEAR_HELP
-    assert uncategorised_help([]) == "Every light in this area is in a category."
-    assert uncategorised_help(["Lamp", "Plug"]) == "Currently: Lamp, Plug."
+    assert uncategorised_help([]) == (
+        "Every light in this area is in a category (when this form was opened)."
+    )
+    assert uncategorised_help(["Lamp", "Plug"]) == (
+        "Currently (when this form was opened): Lamp, Plug."
+    )
 
 
 def test_choice_labels_use_extended_time():
@@ -174,6 +181,13 @@ def test_new_category_defaults():
     assert parsed["accent_lights"].choices[Situation.BOTH] is Choice.OCCUPIED
     assert all(c is Choice.OFF for c in parsed["task_lights"].choices.values())
     assert parsed["task_lights"].dark_only is True
+
+
+def test_new_category_gets_settings_defaults():
+    """A new category in the form gets exactly default_category_settings."""
+    parsed, _ = parse_submit({}, make_ctx(), {})
+    for category in LIGHT_GROUP_CATEGORIES:
+        assert parsed[category] == default_category_settings(category)
 
 
 # Feature: magic-areas-light-rules, Property 13: Form keeps hidden values
