@@ -192,6 +192,35 @@ async def test_dropdowns_follow_configured_entities(
         await shutdown_integration(hass, [entry])
 
 
+@pytest.mark.parametrize(
+    ("secondary_states", "expected"),
+    [
+        (None, form_module.SITUATION_HINT_NEITHER),
+        ({CONF_SLEEP_ENTITY: SLEEP}, form_module.SITUATION_HINT_NO_ACCENT),
+        ({CONF_ACCENT_ENTITY: ACCENT}, form_module.SITUATION_HINT_NO_SLEEP),
+        ({CONF_SLEEP_ENTITY: SLEEP, CONF_ACCENT_ENTITY: ACCENT}, ""),
+    ],
+)
+async def test_situation_hint_placeholder(
+    hass: HomeAssistant,
+    _lights,
+    secondary_states: dict | None,
+    expected: str,
+) -> None:
+    """Requirement 10.15: the step passes the situation hint placeholder."""
+    entry = _entry(secondary_states)
+    await init_integration(hass, [entry])
+    try:
+        result = await _open_step(hass, entry)
+        hint = result["description_placeholders"]["situation_hint"]
+        if expected:
+            assert hint == form_module.SITUATION_HINT_SEPARATOR + expected
+        else:
+            assert hint == ""
+    finally:
+        await shutdown_integration(hass, [entry])
+
+
 async def test_dark_option_needs_dark_entity(hass: HomeAssistant, _lights) -> None:
     """Requirement 10.10: the dark option only shows with a Dark entity."""
     entry = _entry({CONF_DARK_ENTITY: DARK})

@@ -44,6 +44,15 @@ Each category has one dropdown for each **situation**. A situation is a combinat
 
 If an area has no Sleep entity, Sleep counts as off. If it has no Accent entity, Accent counts as off. Dropdowns that don't apply to the area are hidden, but Magic Areas keeps the values you chose. If you add the entity later, the dropdown comes back with your values still in it.
 
+**A hint at the top of the form.** When the area lacks a Sleep entity, an Accent entity or both, the Light Groups form shows one line of help at the top (once, not for each category). It tells you which entity to set, and where. Which line you see depends on what the area is missing:
+
+| The area has | The line at the top of the form |
+|--------------|---------------------------------|
+| Neither a Sleep entity nor an Accent entity | "To also choose what these lights do while Sleep or Accent is on, set a Sleep entity or an Accent entity in Advanced area state tracking." |
+| A Sleep entity, but no Accent entity | "To also choose what these lights do while Accent is on, set an Accent entity in Advanced area state tracking." |
+| An Accent entity, but no Sleep entity | "To also choose what these lights do while Sleep is on, set a Sleep entity in Advanced area state tracking." |
+| Both a Sleep entity and an Accent entity | No line. |
+
 For the current situation, a category is switched by **only** its dropdown for that situation. The other three dropdowns of the category are ignored.
 
 ## 🎛️ The four choices

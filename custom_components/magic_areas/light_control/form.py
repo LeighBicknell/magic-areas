@@ -86,6 +86,19 @@ UNCATEGORISED_GROUP_TEMPLATE = (
     "Basic area options."
 )
 
+SITUATION_HINT_SEPARATOR = "\n\n"
+SITUATION_HINT_NEITHER = (
+    "To also choose what these lights do while Sleep or Accent is on, set a "
+    "Sleep entity or an Accent entity in Advanced area state tracking."
+)
+SITUATION_HINT_NO_ACCENT = (
+    "To also choose what these lights do while Accent is on, set an Accent "
+    "entity in Advanced area state tracking."
+)
+SITUATION_HINT_NO_SLEEP = (
+    "To also choose what these lights do while Sleep is on, set a Sleep "
+    "entity in Advanced area state tracking."
+)
 _SUMMARY_SITUATION_NAMES: dict[Situation, str] = {
     Situation.NORMAL: "Normally",
     Situation.SLEEP: "Sleep",
@@ -156,6 +169,26 @@ def category_summary(settings: CategorySettings, ctx: FormContext) -> str:
     if settings.arrive_or_clear:
         parts.append("arrive/clear only")
     return " · ".join(parts)
+
+
+def situation_hint(ctx: FormContext) -> str:
+    """Return the step description line about a missing Sleep or Accent entity.
+
+    The result is appended to the step description (``{situation_hint}`` in
+    ``en.json``), which the frontend renders as markdown, so a non-empty
+    result starts with a blank line to make it its own paragraph. When the
+    area has both entities the result is empty and the description is
+    unchanged.
+    """
+    if ctx.has_sleep_entity and ctx.has_accent_entity:
+        return ""
+    if ctx.has_sleep_entity:
+        sentence = SITUATION_HINT_NO_ACCENT
+    elif ctx.has_accent_entity:
+        sentence = SITUATION_HINT_NO_SLEEP
+    else:
+        sentence = SITUATION_HINT_NEITHER
+    return SITUATION_HINT_SEPARATOR + sentence
 
 
 def uncategorised_help(
