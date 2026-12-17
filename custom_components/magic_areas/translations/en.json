@@ -65,30 +65,86 @@
       },
       "feature_conf_light_groups": {
         "title": "Light Groups",
-        "description": "Magic Areas creates these four (plus a global one) [light groups](https://github.com/jseidl/hass-magic_areas/wiki/Light-Groups) (if you assign lights to them) for you to use. These by default are plain light groups but can be automatically controlled if you assign them to area states and enable the light control switch (that will be created when you enable this feature). All lights will be turned off when an area is cleared. Additional states can be unlocked by configuring `Advanced area state tracking`.",
+        "description": "Choose which lights belong to each category and when each category should be on. Every category is a group you can also use on its own.",
         "data": {
-          "overhead_lights": "Overhead lights",
-          "overhead_lights_states": "States which overhead lights are turned on",
-          "overhead_lights_act_on": "When should overhead lights be controlled?",
-          "sleep_lights": "Sleep lights",
-          "sleep_lights_states": "States which sleep lights are turned on",
-          "sleep_lights_act_on": "When should sleep lights be controlled?",
-          "accent_lights": "Accent lights",
-          "accent_lights_states": "States which accent lights are turned on",
-          "accent_lights_act_on": "When should accent lights be controlled?",
-          "task_lights": "Task lights",
-          "task_lights_states": "States which task lights are turned on",
-          "task_lights_act_on": "When should task lights be controlled?"
+          "uncategorised_off_when_clear": "Turn off when the room becomes clear"
         },
         "data_description": {
-          "overhead_lights_states": "Configure which area states will trigger this light group. Light groups will be turned `on` while area is on this state and `off` if the area loses these states. For example, if you want the light to stay `on` after an extended period of time, you need to select the `extended` state too.",
-          "overhead_lights_act_on": "Select if this light group should be controlled only when an area first gets occupied, only on area state changes or both.",
-          "sleep_lights_states": "Configure which area states will trigger this light group. Light groups will be turned `on` while area is on this state and `off` if the area loses these states. For example, if you want the light to stay `on` after an extended period of time, you need to select the `extended` state too.",
-          "sleep_lights_act_on": "Select if this light group should be controlled only when an area first gets occupied, only on area state changes or both.",
-          "accent_lights_states": "Configure which area states will trigger this light group. Light groups will be turned `on` while area is on this state and `off` if the area loses these states. For example, if you want the light to stay `on` after an extended period of time, you need to select the `extended` state too.",
-          "accent_lights_act_on": "Select if this light group should be controlled only when an area first gets occupied, only on area state changes or both.",
-          "task_lights_states": "Configure which area states will trigger this light group. Light groups will be turned `on` while area is on this state and `off` if the area loses these states. For example, if you want the light to stay `on` after an extended period of time, you need to select the `extended` state too.",
-          "task_lights_act_on": "Select if this light group should be controlled only when an area first gets occupied, only on area state changes or both."
+          "uncategorised_off_when_clear": "{uncategorised_help}"
+        },
+        "sections": {
+          "overhead_lights": {
+            "name": "Overhead lights",
+            "description": "{overhead_lights_summary}",
+            "data": {
+              "lights": "Lights",
+              "choice_normal": "Normally",
+              "choice_sleep": "While Sleep is on",
+              "choice_accent": "While Accent is on",
+              "choice_both": "While Sleep and Accent are both on",
+              "dark_only": "Only on when it's dark",
+              "arrive_or_clear": "Only switch when someone arrives or the room becomes clear"
+            },
+            "data_description": {
+              "lights": "A light can be in more than one category. It is on if any of its categories turns it on.",
+              "dark_only": "Turns these lights off when it gets bright.",
+              "arrive_or_clear": "While the room stays occupied, these lights aren't switched on or off again, including when it gets dark or bright."
+            }
+          },
+          "sleep_lights": {
+            "name": "Sleep lights",
+            "description": "{sleep_lights_summary}",
+            "data": {
+              "lights": "Lights",
+              "choice_normal": "Normally",
+              "choice_sleep": "While Sleep is on",
+              "choice_accent": "While Accent is on",
+              "choice_both": "While Sleep and Accent are both on",
+              "dark_only": "Only on when it's dark",
+              "arrive_or_clear": "Only switch when someone arrives or the room becomes clear"
+            },
+            "data_description": {
+              "lights": "A light can be in more than one category. It is on if any of its categories turns it on.",
+              "dark_only": "Turns these lights off when it gets bright.",
+              "arrive_or_clear": "While the room stays occupied, these lights aren't switched on or off again, including when it gets dark or bright."
+            }
+          },
+          "accent_lights": {
+            "name": "Accent lights",
+            "description": "{accent_lights_summary}",
+            "data": {
+              "lights": "Lights",
+              "choice_normal": "Normally",
+              "choice_sleep": "While Sleep is on",
+              "choice_accent": "While Accent is on",
+              "choice_both": "While Sleep and Accent are both on",
+              "dark_only": "Only on when it's dark",
+              "arrive_or_clear": "Only switch when someone arrives or the room becomes clear"
+            },
+            "data_description": {
+              "lights": "A light can be in more than one category. It is on if any of its categories turns it on.",
+              "dark_only": "Turns these lights off when it gets bright.",
+              "arrive_or_clear": "While the room stays occupied, these lights aren't switched on or off again, including when it gets dark or bright."
+            }
+          },
+          "task_lights": {
+            "name": "Task lights",
+            "description": "{task_lights_summary}",
+            "data": {
+              "lights": "Lights",
+              "choice_normal": "Normally",
+              "choice_sleep": "While Sleep is on",
+              "choice_accent": "While Accent is on",
+              "choice_both": "While Sleep and Accent are both on",
+              "dark_only": "Only on when it's dark",
+              "arrive_or_clear": "Only switch when someone arrives or the room becomes clear"
+            },
+            "data_description": {
+              "lights": "A light can be in more than one category. It is on if any of its categories turns it on.",
+              "dark_only": "Turns these lights off when it gets bright.",
+              "arrive_or_clear": "While the room stays occupied, these lights aren't switched on or off again, including when it gets dark or bright."
+            }
+          }
         }
       },
       "feature_conf_presence_hold": {
@@ -439,7 +495,13 @@
     }
   },
   "selector": {
-    "light_rules_choice": {},
+    "light_rules_choice": {
+      "options": {
+        "off": "Off",
+        "occupied": "On while occupied",
+        "always": "On, even when the room is clear"
+      }
+    },
     "area_type": {
       "options": {
         "interior": "Interior",

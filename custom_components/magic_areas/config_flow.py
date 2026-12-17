@@ -43,6 +43,7 @@ from .const import (
     ALL_BINARY_SENSOR_DEVICE_CLASSES,
     ALL_PRESENCE_DEVICE_PLATFORMS,
     ALL_SENSOR_DEVICE_CLASSES,
+    AREA_STATE_ACCENT,
     AREA_STATE_DARK,
     AREA_STATE_EXTENDED,
     AREA_STATE_OCCUPIED,
@@ -50,13 +51,9 @@ from .const import (
     AREA_TYPE_EXTERIOR,
     AREA_TYPE_INTERIOR,
     AREA_TYPE_META,
-    BUILTIN_AREA_STATES,
     CLIMATE_CONTROL_FEATURE_SCHEMA_ENTITY_SELECT,
     CLIMATE_CONTROL_FEATURE_SCHEMA_PRESET_SELECT,
     CONF_ACCENT_ENTITY,
-    CONF_ACCENT_LIGHTS,
-    CONF_ACCENT_LIGHTS_ACT_ON,
-    CONF_ACCENT_LIGHTS_STATES,
     CONF_AGGREGATES_BINARY_SENSOR_DEVICE_CLASSES,
     CONF_AGGREGATES_ILLUMINANCE_THRESHOLD,
     CONF_AGGREGATES_ILLUMINANCE_THRESHOLD_HYSTERESIS,
@@ -96,9 +93,6 @@ from .const import (
     CONF_KEEP_ONLY_ENTITIES,
     CONF_NOTIFICATION_DEVICES,
     CONF_NOTIFY_STATES,
-    CONF_OVERHEAD_LIGHTS,
-    CONF_OVERHEAD_LIGHTS_ACT_ON,
-    CONF_OVERHEAD_LIGHTS_STATES,
     CONF_PRESENCE_DEVICE_PLATFORMS,
     CONF_PRESENCE_HOLD_TIMEOUT,
     CONF_PRESENCE_SENSOR_DEVICE_CLASS,
@@ -106,27 +100,20 @@ from .const import (
     CONF_SECONDARY_STATES,
     CONF_SECONDARY_STATES_CALCULATION_MODE,
     CONF_SLEEP_ENTITY,
-    CONF_SLEEP_LIGHTS,
-    CONF_SLEEP_LIGHTS_ACT_ON,
-    CONF_SLEEP_LIGHTS_STATES,
     CONF_SLEEP_TIMEOUT,
-    CONF_TASK_LIGHTS,
-    CONF_TASK_LIGHTS_ACT_ON,
-    CONF_TASK_LIGHTS_STATES,
     CONF_TYPE,
     CONF_WASP_IN_A_BOX_DELAY,
     CONF_WASP_IN_A_BOX_WASP_DEVICE_CLASSES,
     CONF_WASP_IN_A_BOX_WASP_TIMEOUT,
     CONFIG_FLOW_ENTITY_FILTER_BOOL,
     CONFIG_FLOW_ENTITY_FILTER_EXT,
-    CONFIGURABLE_AREA_STATE_MAP,
     CONFIGURABLE_FEATURES,
     DATA_AREA_OBJECT,
+    DEFAULT_EXTENDED_TIME,
     DISTRESS_SENSOR_CLASSES,
     DOMAIN,
     EMPTY_STRING,
     FAN_GROUPS_ALLOWED_TRACKED_DEVICE_CLASS,
-    LIGHT_GROUP_ACT_ON_OPTIONS,
     MAGICAREAS_UNIQUEID_PREFIX,
     META_AREA_BASIC_OPTIONS_SCHEMA,
     META_AREA_GLOBAL,
@@ -144,7 +131,6 @@ from .const import (
     OPTIONS_CLIMATE_CONTROL_ENTITY_SELECT,
     OPTIONS_FAN_GROUP,
     OPTIONS_HEALTH_SENSOR,
-    OPTIONS_LIGHT_GROUP,
     OPTIONS_PRESENCE_HOLD,
     OPTIONS_PRESENCE_TRACKING,
     OPTIONS_PRESENCE_TRACKING_META,
@@ -167,6 +153,20 @@ from custom_components.magic_areas.helpers.area import (
     basic_area_from_floor,
     basic_area_from_meta,
     basic_area_from_object,
+)
+from custom_components.magic_areas.light_control.form import (
+    FormContext,
+    build_schema,
+    category_summary,
+    parse_submit,
+    uncategorised_help,
+)
+from custom_components.magic_areas.light_control.issues import (
+    async_delete_state_only_issues,
+)
+from custom_components.magic_areas.light_control.settings import (
+    load_all,
+    merge_into_feature_config,
 )
 from custom_components.magic_areas.util import is_state_configured
 
@@ -922,96 +922,65 @@ class OptionsFlowHandler(config_entries.OptionsFlow, ConfigBase):
         return await self._update_options()
 
     async def async_step_feature_conf_light_groups(self, user_input=None):
-        """Configure the light groups feature."""
+        """Configure the light rules (one section per light category)."""
 
-        available_states = BUILTIN_AREA_STATES.copy()
-
-        light_group_state_exempt = [AREA_STATE_DARK]
-        for extra_state in CONFIGURABLE_AREA_STATE_MAP:
-            # Skip AREA_STATE_DARK because lights can't be tied to this state
-            if extra_state in light_group_state_exempt:
-                continue
-
-            if is_state_configured(
-                self.area_options.get(CONF_SECONDARY_STATES, {}), extra_state
-            ):
-                available_states.append(extra_state)
-
-        return await self.do_feature_config(
-            name=CONF_FEATURE_LIGHT_GROUPS,
-            options=OPTIONS_LIGHT_GROUP,
-            dynamic_validators={
-                CONF_OVERHEAD_LIGHTS: cv.multi_select(self.all_lights),
-                CONF_OVERHEAD_LIGHTS_STATES: cv.multi_select(available_states),
-                CONF_OVERHEAD_LIGHTS_ACT_ON: cv.multi_select(
-                    LIGHT_GROUP_ACT_ON_OPTIONS
-                ),
-                CONF_SLEEP_LIGHTS: cv.multi_select(self.all_lights),
-                CONF_SLEEP_LIGHTS_STATES: cv.multi_select(available_states),
-                CONF_SLEEP_LIGHTS_ACT_ON: cv.multi_select(LIGHT_GROUP_ACT_ON_OPTIONS),
-                CONF_ACCENT_LIGHTS: cv.multi_select(self.all_lights),
-                CONF_ACCENT_LIGHTS_STATES: cv.multi_select(available_states),
-                CONF_ACCENT_LIGHTS_ACT_ON: cv.multi_select(LIGHT_GROUP_ACT_ON_OPTIONS),
-                CONF_TASK_LIGHTS: cv.multi_select(self.all_lights),
-                CONF_TASK_LIGHTS_STATES: cv.multi_select(available_states),
-                CONF_TASK_LIGHTS_ACT_ON: cv.multi_select(LIGHT_GROUP_ACT_ON_OPTIONS),
-            },
-            selectors={
-                CONF_OVERHEAD_LIGHTS: self._build_selector_entity_simple(
-                    self.all_lights, multiple=True
-                ),
-                CONF_OVERHEAD_LIGHTS_STATES: self._build_selector_select(
-                    available_states,
-                    multiple=True,
-                    translation_key=SelectorTranslationKeys.AREA_STATES,
-                ),
-                CONF_OVERHEAD_LIGHTS_ACT_ON: self._build_selector_select(
-                    LIGHT_GROUP_ACT_ON_OPTIONS,
-                    multiple=True,
-                    translation_key=SelectorTranslationKeys.CONTROL_ON,
-                ),
-                CONF_SLEEP_LIGHTS: self._build_selector_entity_simple(
-                    self.all_lights, multiple=True
-                ),
-                CONF_SLEEP_LIGHTS_STATES: self._build_selector_select(
-                    available_states,
-                    multiple=True,
-                    translation_key=SelectorTranslationKeys.AREA_STATES,
-                ),
-                CONF_SLEEP_LIGHTS_ACT_ON: self._build_selector_select(
-                    LIGHT_GROUP_ACT_ON_OPTIONS,
-                    multiple=True,
-                    translation_key=SelectorTranslationKeys.CONTROL_ON,
-                ),
-                CONF_ACCENT_LIGHTS: self._build_selector_entity_simple(
-                    self.all_lights, multiple=True
-                ),
-                CONF_ACCENT_LIGHTS_STATES: self._build_selector_select(
-                    available_states,
-                    multiple=True,
-                    translation_key=SelectorTranslationKeys.AREA_STATES,
-                ),
-                CONF_ACCENT_LIGHTS_ACT_ON: self._build_selector_select(
-                    LIGHT_GROUP_ACT_ON_OPTIONS,
-                    multiple=True,
-                    translation_key=SelectorTranslationKeys.CONTROL_ON,
-                ),
-                CONF_TASK_LIGHTS: self._build_selector_entity_simple(
-                    self.all_lights, multiple=True
-                ),
-                CONF_TASK_LIGHTS_STATES: self._build_selector_select(
-                    available_states,
-                    multiple=True,
-                    translation_key=SelectorTranslationKeys.AREA_STATES,
-                ),
-                CONF_TASK_LIGHTS_ACT_ON: self._build_selector_select(
-                    LIGHT_GROUP_ACT_ON_OPTIONS,
-                    multiple=True,
-                    translation_key=SelectorTranslationKeys.CONTROL_ON,
-                ),
-            },
-            user_input=user_input,
+        secondary_states = self.area_options.get(CONF_SECONDARY_STATES, {})
+        feature_config = self.area_options.get(CONF_ENABLED_FEATURES, {}).get(
+            CONF_FEATURE_LIGHT_GROUPS, {}
         )
+        current, uncategorised = load_all(feature_config)
+
+        extended_time = secondary_states.get(CONF_EXTENDED_TIME)
+        if not isinstance(extended_time, int) or isinstance(extended_time, bool):
+            extended_time = DEFAULT_EXTENDED_TIME
+
+        categorised = {
+            light for settings in current.values() for light in settings.lights
+        }
+        ctx = FormContext(
+            has_sleep_entity=is_state_configured(secondary_states, AREA_STATE_SLEEP),
+            has_accent_entity=is_state_configured(secondary_states, AREA_STATE_ACCENT),
+            has_dark_entity=is_state_configured(secondary_states, AREA_STATE_DARK),
+            extended_time=extended_time,
+            area_lights=self.all_lights,
+            uncategorised_lights=[
+                self._light_name(light)
+                for light in self.all_lights
+                if light not in categorised
+            ],
+        )
+
+        if user_input is not None:
+            new_settings, new_uncategorised = parse_submit(user_input, ctx, current)
+            if CONF_ENABLED_FEATURES not in self.area_options:
+                self.area_options[CONF_ENABLED_FEATURES] = {}
+            self.area_options[CONF_ENABLED_FEATURES][CONF_FEATURE_LIGHT_GROUPS] = (
+                merge_into_feature_config(
+                    feature_config, new_settings, new_uncategorised
+                )
+            )
+            async_delete_state_only_issues(self.hass, self.config_entry.entry_id)
+            return await self.async_step_show_menu()
+
+        placeholders = {
+            f"{category}_summary": category_summary(settings, ctx)
+            for category, settings in current.items()
+        }
+        placeholders["uncategorised_help"] = uncategorised_help(
+            ctx.uncategorised_lights
+        )
+        return self.async_show_form(
+            step_id="feature_conf_light_groups",
+            data_schema=build_schema(ctx, current, uncategorised),
+            description_placeholders=placeholders,
+        )
+
+    def _light_name(self, entity_id: str) -> str:
+        """Return the friendly name of a light, or its entity id."""
+        state = self.hass.states.get(entity_id)
+        if state is not None and state.name:
+            return state.name
+        return entity_id
 
     async def async_step_feature_conf_fan_groups(self, user_input=None):
         """Configure the fan groups feature."""

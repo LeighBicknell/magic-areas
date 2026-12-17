@@ -5,6 +5,8 @@ options step, which must keep the behaviour they had before they moved onto
 the ``has_configured_state`` / ``configured_state_entity`` helpers.
 """
 
+# pylint: disable=protected-access
+
 from types import SimpleNamespace
 
 import pytest
@@ -115,8 +117,15 @@ async def _light_groups_state_options(
     )
     assert result["type"] is FlowResultType.FORM
     schema = result["data_schema"].schema
-    key = next(k for k in schema if str(k) == "overhead_lights_states")
-    return {str(opt) for opt in schema[key].config["options"]}
+    section_key = next(k for k in schema if str(k) == "overhead_lights")
+    fields = {str(k) for k in schema[section_key].schema.schema}
+    # One dropdown per situation the area can be in ("choice_sleep" and so on).
+    situation_to_state = {"sleep": AreaStates.SLEEP, "accent": AreaStates.ACCENT}
+    return {
+        situation_to_state[name.removeprefix("choice_")]
+        for name in fields
+        if name.removeprefix("choice_") in situation_to_state
+    }
 
 
 @pytest.mark.parametrize(
